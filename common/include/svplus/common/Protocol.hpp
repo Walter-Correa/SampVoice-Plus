@@ -110,8 +110,62 @@ enum class ControlPacketType : uint16_t {
     PlusServerOptions       = 108,
     PlusPlayerVoiceState    = 109,
     PlusStreamInfo          = 110,
-    PlusVoiceLatency        = 111
+    PlusVoiceLatency        = 111,
+    PlusVoiceEffectState    = 112, // S -> C (own permission/state; VoiceEffects capability only)
+    PlusPlayerVoiceEffects  = 113, // S -> C (snapshot + delta of every player's active voice effect)
+    PlusVoiceEffectSelect   = 114, // C -> S (player-requested voice effect)
+    PlusStreamRadioClicks   = 115, // S -> C (per-stream radio transmission clicks)
+    PlusStreamVoiceEffect   = 116  // S -> C (per-stream voice effect preset; VoiceEffects capability)
 };
+
+/// Voice effect presets for players and streams (stable wire IDs; never renumber).
+enum class VoiceEffectId : uint8_t {
+    None       = 0,
+    Robot      = 1,
+    Radio      = 2,
+    Telephone  = 3,
+    Megaphone  = 4,
+    Cave       = 5,
+    Hall       = 6,
+    Alien      = 7,
+    Muffled    = 8,
+    Deep       = 9,
+    High       = 10,
+    Monster    = 11,
+    Chipmunk   = 12,
+    Demon      = 13,
+    Giant      = 14,
+    Ghost      = 15,
+    Underwater = 16,
+    Cyborg     = 17,
+    Astronaut  = 18,
+    Count
+};
+
+inline constexpr uint8_t  kVoiceEffectCount   = static_cast<uint8_t>(VoiceEffectId::Count);
+inline constexpr uint32_t kVoiceEffectMaskAll = 0xFFFFFFFFu;
+
+/// Returns true when `effect` is a known preset ID (including None).
+[[nodiscard]] constexpr bool IsValidVoiceEffect(uint32_t effect) noexcept {
+    return effect < kVoiceEffectCount;
+}
+
+/// Returns true when `effect` may be selected under `allowedMask` (bit N = preset N; None is always allowed).
+[[nodiscard]] constexpr bool IsVoiceEffectInMask(uint32_t effect, uint32_t allowedMask) noexcept {
+    return effect == 0u || (effect < 32u && (allowedMask & (1u << effect)) != 0u);
+}
+
+/// Talk modes a server allows for one player (PlusServerOptionsPacket::talkModes, Pawn SV_TALK_MODE_*).
+/// Push-to-talk is always allowed: older clients and legacy Android launchers have no other mode.
+inline constexpr uint8_t kTalkModePress   = 0x01u; // hold the key
+inline constexpr uint8_t kTalkModeToggle  = 0x02u; // tap to start, tap to stop
+inline constexpr uint8_t kTalkModeVoice   = 0x04u; // voice detection holds the key while the player speaks
+inline constexpr uint8_t kTalkModeMaskAll = kTalkModePress | kTalkModeToggle | kTalkModeVoice;
+
+/// Keeps the known bits and always adds push-to-talk.
+[[nodiscard]] constexpr uint8_t SanitizeTalkModes(uint32_t modes) noexcept {
+    return static_cast<uint8_t>((modes & kTalkModeMaskAll) | kTalkModePress);
+}
 
 enum class PlayerVoiceState : uint8_t {
     Ok         = 0,
@@ -165,7 +219,9 @@ enum class PlusCapabilityFlags : uint32_t {
     AdaptiveJitter = 1u << 1,
     Telemetry      = 1u << 2,
     VoiceLatency   = 1u << 3,
-    Mobile         = 1u << 4
+    Mobile         = 1u << 4,
+    VoiceEffects   = 1u << 5, // Player and stream voice effects (PlusVoiceEffectState / PlusPlayerVoiceEffects / PlusVoiceEffectSelect / PlusStreamVoiceEffect)
+    RadioClicks    = 1u << 6  // Per-stream radio transmission clicks (PlusStreamRadioClicks)
 };
 
 [[nodiscard]] constexpr PlusCapabilityFlags operator|(PlusCapabilityFlags a, PlusCapabilityFlags b) noexcept {
@@ -438,8 +494,11 @@ struct PlusSpeakerStreamEntryHeader {
 struct PlusServerOptionsPacket {
     uint8_t voiceStatus;     // 1 = enabled, 0 = disabled
     uint8_t nearbyList;      // 1 = enabled, 0 = disabled
-    uint8_t allowToggleMode; // 1 = enabled (default), 0 = PTT only
+    uint8_t allowToggleMode; // 1 = toggle allowed, 0 = PTT only (1.6.0+ servers: talkModes & kTalkModeToggle,
+                             // kept for 1.2.0-1.5.x clients)
     uint8_t voiceOcclusion;  // 1 = enabled (default on 1.2.0+ server), 0 = disabled
+    uint8_t talkModes;       // 1.6.0+: kTalkMode* bits allowed for this player (push-to-talk always set).
+                             // Sent per player and again whenever SvSetPlayerTalkModes changes it.
 };
 
 struct PlusPlayerVoiceStateEntry {
@@ -459,6 +518,37 @@ struct PlusStreamInfoPacket {
 
 struct PlusVoiceLatencyPacket {
     uint32_t latencyMs;
+};
+
+struct PlusVoiceEffectStatePacket {
+    uint8_t  allowed;     // 1 = server lets this player choose voice effects
+    uint8_t  locked;      // 1 = server forced `current` and the player cannot change it
+    uint8_t  current;     // VoiceEffectId heard by other players right now
+    uint8_t  requested;   // Player's own selection, kept only while that effect is allowed (else 0)
+    uint32_t allowedMask; // Bit N = preset N selectable (None always allowed)
+};
+
+struct PlusPlayerVoiceEffectEntry {
+    uint16_t playerId;
+    uint8_t  effect;      // VoiceEffectId (0 = none)
+};
+
+struct PlusPlayerVoiceEffectsPacket {
+    uint16_t count;       // Followed by `count` PlusPlayerVoiceEffectEntry records
+};
+
+struct PlusVoiceEffectSelectPacket {
+    uint8_t effect;       // VoiceEffectId requested by the player
+};
+
+struct PlusStreamRadioClicksPacket {
+    uint32_t stream;
+    uint8_t  enabled;     // 1 = play radio clicks when a speaker starts/stops on this stream
+};
+
+struct PlusStreamVoiceEffectPacket {
+    uint32_t stream;
+    uint8_t  effect;      // VoiceEffectId applied to every voice on this stream (0 = none)
 };
 
 #pragma pack(pop)
@@ -490,16 +580,28 @@ static_assert(sizeof(PlusStreamIconPacket) == 5, "PlusStreamIconPacket must be 5
 static_assert(sizeof(PlusMicroStatePacket) == 1, "PlusMicroStatePacket must be 1 byte");
 static_assert(sizeof(PlusSpeakerStreamsPacket) == 2, "PlusSpeakerStreamsPacket must be 2 bytes");
 static_assert(sizeof(PlusSpeakerStreamEntryHeader) == 11, "PlusSpeakerStreamEntryHeader must be 11 bytes");
-static_assert(sizeof(PlusServerOptionsPacket) == 4, "PlusServerOptionsPacket must be 4 bytes");
+static_assert(sizeof(PlusServerOptionsPacket) == 5, "PlusServerOptionsPacket must be 5 bytes");
 static_assert(sizeof(PlusPlayerVoiceStateEntry) == 3, "PlusPlayerVoiceStateEntry must be 3 bytes");
 static_assert(sizeof(PlusPlayerVoiceStatePacket) == 2, "PlusPlayerVoiceStatePacket must be 2 bytes");
 static_assert(sizeof(PlusStreamInfoPacket) == 8, "PlusStreamInfoPacket must be 8 bytes");
 static_assert(sizeof(PlusVoiceLatencyPacket) == 4, "PlusVoiceLatencyPacket must be 4 bytes");
+static_assert(sizeof(PlusVoiceEffectStatePacket) == 8, "PlusVoiceEffectStatePacket must be 8 bytes");
+static_assert(sizeof(PlusPlayerVoiceEffectEntry) == 3, "PlusPlayerVoiceEffectEntry must be 3 bytes");
+static_assert(sizeof(PlusPlayerVoiceEffectsPacket) == 2, "PlusPlayerVoiceEffectsPacket must be 2 bytes");
+static_assert(sizeof(PlusVoiceEffectSelectPacket) == 1, "PlusVoiceEffectSelectPacket must be 1 byte");
+static_assert(sizeof(PlusStreamRadioClicksPacket) == 5, "PlusStreamRadioClicksPacket must be 5 bytes");
+static_assert(sizeof(PlusStreamVoiceEffectPacket) == 5, "PlusStreamVoiceEffectPacket must be 5 bytes");
+static_assert(kVoiceEffectCount <= 32u, "Voice effect masks are 32-bit");
 
 inline constexpr std::size_t kMaxVoiceStateEntriesPerPacket =
     256u < ((kMaxControlPayloadSize - sizeof(PlusPlayerVoiceStatePacket)) / sizeof(PlusPlayerVoiceStateEntry))
         ? 256u
         : ((kMaxControlPayloadSize - sizeof(PlusPlayerVoiceStatePacket)) / sizeof(PlusPlayerVoiceStateEntry));
+
+inline constexpr std::size_t kMaxVoiceEffectEntriesPerPacket =
+    256u < ((kMaxControlPayloadSize - sizeof(PlusPlayerVoiceEffectsPacket)) / sizeof(PlusPlayerVoiceEffectEntry))
+        ? 256u
+        : ((kMaxControlPayloadSize - sizeof(PlusPlayerVoiceEffectsPacket)) / sizeof(PlusPlayerVoiceEffectEntry));
 
 inline constexpr uint32_t kPlusExtensionMagic = 0x53565031u; // 'SVP1'
 

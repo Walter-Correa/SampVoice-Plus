@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -27,6 +28,26 @@ struct LocalSpeakerStreamTag {
     std::uint8_t  kind{0}; // 0 = global, 1 = positional (SL/DL)
 
     bool operator==(const LocalSpeakerStreamTag& other) const noexcept = default;
+};
+
+/// The voice channels a key opened in this session, learned from the speaker streams the server
+/// reports right after each press. Works with SvBindKeyToStream and with scripts that attach the
+/// speaker in OnPlayerActivationKeyPress. Channels add up per key by name and type (a key may open
+/// a local chat, a phone call or an interior chat depending on where the player is); a key that
+/// opened nothing is a key the server uses for something else (a menu, for example). Only keys the
+/// server registered for this player are ever listed, and removing a key forgets what it opened.
+struct KeyStreamInfo {
+    enum class State : std::uint8_t {
+        Unknown  = 0, // not pressed yet in this session
+        NoStream = 1, // pressed, no voice stream opened
+        Streams  = 2, // `streams` holds every channel it opened, in the order first seen
+    };
+    static constexpr std::size_t kMaxStreamsPerKey = 8; // the least recently opened goes first
+
+    std::uint8_t                       vk{0};
+    State                              state{State::Unknown};
+    std::vector<LocalSpeakerStreamTag> streams{};
+    std::vector<std::uint64_t>         lastUse{}; // per stream, press counter when last opened
 };
 
 enum class VoiceDiagnosticState : std::uint8_t {
@@ -67,6 +88,8 @@ public:
     [[nodiscard]] bool                 isVoiceStatusEnabled() const noexcept { return voiceStatusEnabled_.load(std::memory_order_acquire); }
     [[nodiscard]] bool                 isNearbyListEnabled() const noexcept { return nearbyListEnabled_.load(std::memory_order_acquire); }
     [[nodiscard]] bool                 isAllowToggleMode() const noexcept { return allowToggleMode_.load(std::memory_order_acquire); }
+    /// Voice detection talk mode: only where a 1.6.0+ server allows it for this player.
+    [[nodiscard]] bool                 isAllowVoiceDetection() const noexcept { return allowVoiceDetection_.load(std::memory_order_acquire); }
     [[nodiscard]] bool                 isVoiceOcclusionEnabled() const noexcept { return voiceOcclusion_.load(std::memory_order_acquire); }
     [[nodiscard]] bool                 isListenerDisabled() const noexcept { return listenerDisabled_.load(std::memory_order_acquire); }
     [[nodiscard]] bool                 acceptsVoiceLatency() const noexcept { return serverAcceptsVoiceLatency_.load(std::memory_order_acquire); }
@@ -92,6 +115,30 @@ public:
     [[nodiscard]] std::uint64_t        rxVoicePackets() const noexcept { return rxVoicePackets_.load(std::memory_order_relaxed); }
     [[nodiscard]] std::uint64_t        rxQueueDropped() const noexcept { return rxQueueDropped_.load(std::memory_order_relaxed); }
     [[nodiscard]] std::shared_ptr<const std::vector<LocalSpeakerStreamTag>> localSpeakerStreamsSnapshot() const;
+    /// Thread-safe. Learned key -> stream associations for this session (keys never pressed are absent).
+    [[nodiscard]] std::vector<KeyStreamInfo> keyStreamsSnapshot() const;
+
+    /// PC client (audio thread, before tick()): false while the game thread is frozen. Control packets
+    /// are read on the game thread, so the voice handshake cannot finish then; the UDP timers pause
+    /// instead of reporting a blocked port.
+    void setGameResponding(bool responding) noexcept { gameResponding_ = responding; }
+
+    struct VoiceEffectState {
+        bool          supported{false}; // Connected server replicates player voice effects (Plus 1.6.0+)
+        bool          allowed{false};   // Server lets this player choose voice effects
+        bool          locked{false};    // Server forced current; the player cannot change it
+        std::uint8_t  current{0};       // Effect other players hear right now
+        std::uint8_t  requested{0};     // Selection stored by the server for this player
+        std::uint32_t allowedMask{protocol::kVoiceEffectMaskAll};
+    };
+    [[nodiscard]] VoiceEffectState voiceEffectState() const noexcept;
+
+    /// Thread-safe. Stores the player's voice effect choice for this game session (never saved) and
+    /// sends it to the server from tick(): only the latest choice, at most every 260 ms (the server
+    /// accepts 4 per second), and again after a voice reconnect. The server resets it to none when it
+    /// blocks that effect; the next PlusVoiceEffectState then updates this value.
+    void setDesiredVoiceEffect(std::uint8_t effect) noexcept;
+    [[nodiscard]] std::uint8_t desiredVoiceEffect() const noexcept { return voiceFxDesired_.load(std::memory_order_acquire); }
 
 private:
     VoiceClient() = default;
@@ -111,8 +158,11 @@ private:
     void stopUdpLoop() noexcept;
     void resetSessionOnAudioThread();
     void clearLocalSpeakerStreams();
+    void learnKeyStreams(const std::vector<LocalSpeakerStreamTag>& current);
+    void forgetKeyStreams(std::uint8_t vk) noexcept; // vk 0 = every key
     void udpRxThreadFunc();
     void sendKeepAlive() noexcept;
+    void sendVoiceEffectSelect(std::uint8_t effect) noexcept;
 
     mutable std::mutex         endpointMutex_{};
     std::string                serverHost_{};
@@ -138,10 +188,21 @@ private:
     std::atomic<bool>                 voiceStatusEnabled_{false};
     std::atomic<bool>                 nearbyListEnabled_{false};
     std::atomic<bool>                 allowToggleMode_{true};
+    std::atomic<bool>                 allowVoiceDetection_{false};
     std::atomic<bool>                 voiceOcclusion_{false};
     std::atomic<bool>                 serverAcceptsVoiceLatency_{false};
     std::atomic<bool>                 listenerDisabled_{false};
     std::array<std::atomic<std::uint8_t>, 1004> playerVoiceStates_{};
+    std::atomic<bool>                 voiceFxSupported_{false};
+    std::atomic<bool>                 voiceFxStateReceived_{false};
+    std::atomic<bool>                 voiceFxAllowed_{false};
+    std::atomic<bool>                 voiceFxLocked_{false};
+    std::atomic<std::uint8_t>         voiceFxCurrent_{0};
+    std::atomic<std::uint8_t>         voiceFxRequested_{0};
+    std::atomic<std::uint32_t>        voiceFxMask_{protocol::kVoiceEffectMaskAll};
+    std::atomic<std::uint8_t>         voiceFxDesired_{0};
+    std::atomic<bool>                 voiceFxSelectPending_{false};       // choice not yet sent
+    std::chrono::steady_clock::time_point lastVoiceFxSelectSent_{};      // audio thread only
     std::atomic<bool>                 handshakeMicroSent_{true};
     std::atomic<float>                rttMs_{-1.0f};
     std::atomic<VoiceDiagnosticState> diagnosticState_{VoiceDiagnosticState::Idle};
@@ -164,6 +225,19 @@ private:
     bool                                  initialUdpUnreachableErrLogged_{false};
     std::chrono::steady_clock::time_point udpDropStartTime_{};
     bool                                  midSessionUdpDropErrLogged_{false};
+    bool                                  gameResponding_{true};               // audio thread only
+    std::chrono::steady_clock::time_point lastTickTime_{};                     // audio thread only
+
+    // Key -> stream learning: the press waits up to kKeyLearnWindow for the server's speaker stream update.
+    static constexpr auto kKeyLearnWindow = std::chrono::milliseconds(1200);
+    mutable std::mutex                    keyStreamsMutex_{};
+    mutable std::vector<KeyStreamInfo>    keyStreams_{};
+    mutable std::uint8_t                  pendingKey_{0};
+    std::chrono::steady_clock::time_point pendingKeyTime_{};
+    std::vector<std::uint32_t>            pendingKeyBaseline_{};
+    bool                                  pendingKeyLearned_{false};
+    bool                                  pendingKeyMuted_{false};
+    std::uint64_t                         keyPressCounter_{0};
 
     mutable std::mutex                                              localSpeakerStreamsMutex_{};
     std::shared_ptr<const std::vector<LocalSpeakerStreamTag>>       localSpeakerStreams_{

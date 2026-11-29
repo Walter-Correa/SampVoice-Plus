@@ -1,4 +1,4 @@
-# Audio Streams & DX8 DSP Effects Guide
+# Audio Streams, DX8 DSP & Player Voice Effects Guide
 
 **SampVoice Plus** routes every spoken transmission through **Streams** paired with optional **Parameters** (volume, panning, pitch) and **DX8 Audio Effects**. This guide explains how they behave and gives short recipes you can also test live in **`/voice`** (`FS_SampVoicePlus_Demo`).
 
@@ -123,6 +123,41 @@ Attach any combination of **9 real-time DirectX 8 / BASS effect types** cleanly 
 
 * **Live Tuning (`1.3.0+`):** Calling `SvEffectUpdate*` keeps `priority` fixed and updates **SampVoice Plus `1.3.0+`** listeners smoothly in place without interrupting audio (older clients recreate the effect automatically).
 * **Cleanup:** Call `SvEffectDetachStream(fx, stream)` and `SvEffectDelete(fx)` when no longer needed (or let automatic per-script unload cleanup handle shutdown).
+
+### Stream Voice Effect Presets (`1.6.0+`)
+
+`SvStreamSetVoiceEffect(stream, SV_VOICE_EFFECT_*)` applies one of the same **18 voice effects** players use to every voice on a stream (`SV_VOICE_EFFECT_NONE` removes it; `SvStreamGetVoiceEffect` reads it back).
+
+* **Plus `1.6.0+` listeners** (PC and Android SDK `1.6.0`) hear the preset **instead of** the stream's DX8 effects.
+* **Older clients** (legacy `3.x` and Android launchers without the `1.6.0` SDK) cannot run the presets and keep hearing the stream's DX8 effects, which is why the 9 DX8 effects stay available. Attach both and every client gets an effect:
+
+```pawn
+g_Radio = SvCreateGStream(0x3498DBFF, "Dispatch", 1);
+new SV_EFFECT:eq = SvEffectCreateParameq(0, 1800.0, 12.0, -5.0); // fallback for older clients
+SvEffectAttachStream(eq, g_Radio);
+SvStreamSetVoiceEffect(g_Radio, SV_VOICE_EFFECT_RADIO);          // what Plus 1.6.0+ hears
+```
+
+### Player Voice Effects (`1.6.0+`)
+
+Stream effects change a **channel**; player voice effects change **one player's own voice** on every channel they speak in. Typical uses: VIP perks, admin voices, gas masks and helmets, disguised kidnappers, robot NPCs.
+
+* **Grant Permission:** `SvSetPlayerVoiceEffectsAllowed(playerid, true)` lets the player choose one of 18 effects (`SV_VOICE_EFFECT_*`) in `F11` → **Microphone**; the optional `mask` unlocks only some (`SV_VOICE_EFFECT_MASK(SV_VOICE_EFFECT_ROBOT) | ...`). Without permission the client shows the list disabled with a clear message.
+* **Apply From Script:** `SvSetPlayerVoiceEffect(playerid, SV_VOICE_EFFECT_MUFFLED, true)` forces an effect (`true` = locked); `SvSetPlayerVoiceEffect(playerid, SV_VOICE_EFFECT_NONE)` restores the player's own choice.
+* **Combination:** The player effect is processed first, then the stream's effect (its voice effect preset, or its DX8 effects): a Robot voice on a radio channel sounds like a robot through the walkie-talkie filter.
+* **Who Hears It:** Every Plus `1.6.0+` listener (PC and Android SDK). Older clients hear the normal voice. Listeners can turn on *"Disable voice effects on other players"*, which also skips stream voice effect presets and DX8 effects for them.
+* **Background Noise:** Before applying a player effect or stream preset, each listener removes background noise from voices that carry it (older clients send unfiltered audio), so effects do not amplify hiss, fans, or hum; voices that already arrive clean are left untouched.
+* **React to Changes:** `OnPlayerVoiceEffectChange(playerid, oldeffect, neweffect)` fires on the next tick after any change.
+
+### Radio Transmission Clicks (`1.6.0+`)
+
+`SvStreamSetRadioClicks(stream, true)` plays a short key-up chirp when each speaker starts talking on `stream` and a squelch tail `~250 ms` after they stop (off by default). Clicks travel through the stream like voice (volume, panning, distance, DX8 effects) and need Plus `1.6.0+` listeners.
+
+```pawn
+g_Radio = SvCreateGStream(0x3498DBFF, "Dispatch", 1);
+SvStreamSetIcon(g_Radio, "radio");
+SvStreamSetRadioClicks(g_Radio, true);
+```
 
 ---
 

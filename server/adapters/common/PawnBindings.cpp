@@ -1467,11 +1467,108 @@ cell AMX_NATIVE_CALL n_SvIsValidEffect(AMX*, cell* params) {
     return core->SvIsValidEffect(static_cast<uint32_t>(params[1])) ? 1 : 0;
 }
 
+cell AMX_NATIVE_CALL n_SvStreamSetRadioClicks(AMX*, cell* params) {
+    SV_GET_CORE_OR_RET(0);
+    if (!CheckParamCount(params, 2)) return 0;
+    return core->SvStreamSetRadioClicks(static_cast<uint32_t>(params[1]), params[2] != 0) ? 1 : 0;
+}
+
+cell AMX_NATIVE_CALL n_SvStreamGetRadioClicks(AMX*, cell* params) {
+    SV_GET_CORE_OR_RET(0);
+    if (!CheckParamCount(params, 1)) return 0;
+    return core->SvStreamGetRadioClicks(static_cast<uint32_t>(params[1])) ? 1 : 0;
+}
+
+cell AMX_NATIVE_CALL n_SvStreamSetVoiceEffect(AMX* amx, cell* params) {
+    SV_GET_CORE_OR_RET(0);
+    if (!CheckParamCount(params, 2)) return 0;
+    const cell effect = params[2];
+    if (effect < 0 || effect >= static_cast<cell>(protocol::kVoiceEffectCount)) {
+        WarnInvalidNativeInt(amx, "SvStreamSetVoiceEffect", "unknown", "effect", static_cast<int32_t>(effect));
+        return 0;
+    }
+    return core->SvStreamSetVoiceEffect(static_cast<uint32_t>(params[1]), static_cast<uint8_t>(effect)) ? 1 : 0;
+}
+
+cell AMX_NATIVE_CALL n_SvStreamGetVoiceEffect(AMX*, cell* params) {
+    SV_GET_CORE_OR_RET(0);
+    if (!CheckParamCount(params, 1)) return 0;
+    return static_cast<cell>(core->SvStreamGetVoiceEffect(static_cast<uint32_t>(params[1])));
+}
+
+cell AMX_NATIVE_CALL n_SvSetPlayerVoiceEffectsAllowed(AMX*, cell* params) {
+    SV_GET_CORE_OR_RET(0);
+    if (!params) return 0;
+    const cell count = params[0] / static_cast<cell>(sizeof(cell));
+    if (count < 2 || count > 3) return 0;
+    uint16_t playerId = 0;
+    if (!TryGetPlayerId(params[1], playerId)) return 0;
+    const uint32_t mask = (count >= 3) ? static_cast<uint32_t>(params[3]) : protocol::kVoiceEffectMaskAll;
+    return core->SvSetPlayerVoiceEffectsAllowed(playerId, params[2] != 0, mask) ? 1 : 0;
+}
+
+cell AMX_NATIVE_CALL n_SvGetPlayerVoiceEffectsAllowed(AMX* amx, cell* params) {
+    SV_GET_CORE_OR_RET(0);
+    if (!params) return 0;
+    const cell count = params[0] / static_cast<cell>(sizeof(cell));
+    if (count < 1 || count > 2) return 0;
+    uint16_t playerId = 0;
+    uint32_t mask = 0u;
+    const bool allowed = TryGetPlayerId(params[1], playerId) && core->SvGetPlayerVoiceEffectsAllowed(playerId, &mask);
+    if (count >= 2) {
+        cell* maskPhys = nullptr;
+        if (amx_GetAddr(amx, params[2], &maskPhys) == AMX_ERR_NONE && maskPhys != nullptr) {
+            *maskPhys = static_cast<cell>(mask);
+        }
+    }
+    return allowed ? 1 : 0;
+}
+
+cell AMX_NATIVE_CALL n_SvSetPlayerVoiceEffect(AMX* amx, cell* params) {
+    SV_GET_CORE_OR_RET(0);
+    if (!params) return 0;
+    const cell count = params[0] / static_cast<cell>(sizeof(cell));
+    if (count < 2 || count > 3) return 0;
+    uint16_t playerId = 0;
+    if (!TryGetPlayerId(params[1], playerId)) return 0;
+    const cell effect = params[2];
+    if (effect < 0 || effect >= static_cast<cell>(protocol::kVoiceEffectCount)) {
+        WarnInvalidNativeInt(amx, "SvSetPlayerVoiceEffect", "unknown", "effect", static_cast<int32_t>(effect));
+        return 0;
+    }
+    const bool locked = (count >= 3) ? (params[3] != 0) : false;
+    return core->SvSetPlayerVoiceEffect(playerId, static_cast<uint8_t>(effect), locked) ? 1 : 0;
+}
+
+cell AMX_NATIVE_CALL n_SvGetPlayerVoiceEffect(AMX*, cell* params) {
+    SV_GET_CORE_OR_RET(0);
+    if (!CheckParamCount(params, 1)) return 0;
+    uint16_t playerId = 0;
+    if (!TryGetPlayerId(params[1], playerId)) return 0;
+    return static_cast<cell>(core->SvGetPlayerVoiceEffect(playerId));
+}
+
+cell AMX_NATIVE_CALL n_SvSetPlayerTalkModes(AMX*, cell* params) {
+    SV_GET_CORE_OR_RET(0);
+    if (!CheckParamCount(params, 2)) return 0;
+    uint16_t playerId = 0;
+    if (!TryGetPlayerId(params[1], playerId)) return 0;
+    return core->SvSetPlayerTalkModes(playerId, static_cast<uint32_t>(params[2])) ? 1 : 0;
+}
+
+cell AMX_NATIVE_CALL n_SvGetPlayerTalkModes(AMX*, cell* params) {
+    SV_GET_CORE_OR_RET(0);
+    if (!CheckParamCount(params, 1)) return 0;
+    uint16_t playerId = 0;
+    if (!TryGetPlayerId(params[1], playerId)) return 0;
+    return static_cast<cell>(core->SvGetPlayerTalkModes(playerId));
+}
+
 #undef SV_GET_CORE_OR_RET
 
 #define SV_NATIVE_ENTRY(fn) { #fn, &n_##fn }
 
-constexpr std::array<AMX_NATIVE_INFO, 108> kNatives = {{
+constexpr std::array<AMX_NATIVE_INFO, 118> kNatives = {{
     SV_NATIVE_ENTRY(SvDebug),
     SV_NATIVE_ENTRY(SvInit),
     SV_NATIVE_ENTRY(SvGetVersion),
@@ -1579,7 +1676,17 @@ constexpr std::array<AMX_NATIVE_INFO, 108> kNatives = {{
     SV_NATIVE_ENTRY(SvEffectAttachStream),
     SV_NATIVE_ENTRY(SvEffectDetachStream),
     SV_NATIVE_ENTRY(SvEffectDelete),
-    SV_NATIVE_ENTRY(SvIsValidEffect)
+    SV_NATIVE_ENTRY(SvIsValidEffect),
+    SV_NATIVE_ENTRY(SvStreamSetRadioClicks),
+    SV_NATIVE_ENTRY(SvStreamGetRadioClicks),
+    SV_NATIVE_ENTRY(SvStreamSetVoiceEffect),
+    SV_NATIVE_ENTRY(SvStreamGetVoiceEffect),
+    SV_NATIVE_ENTRY(SvSetPlayerVoiceEffectsAllowed),
+    SV_NATIVE_ENTRY(SvGetPlayerVoiceEffectsAllowed),
+    SV_NATIVE_ENTRY(SvSetPlayerVoiceEffect),
+    SV_NATIVE_ENTRY(SvGetPlayerVoiceEffect),
+    SV_NATIVE_ENTRY(SvSetPlayerTalkModes),
+    SV_NATIVE_ENTRY(SvGetPlayerTalkModes)
 }};
 
 #undef SV_NATIVE_ENTRY
@@ -1686,6 +1793,15 @@ void PawnBindings::NotifyPlayerVoiceStart(uint16_t playerId) noexcept {
 void PawnBindings::NotifyPlayerVoiceStop(uint16_t playerId) noexcept {
     const cell args[1] = {static_cast<cell>(playerId)};
     InvokeCallback(CallbackId::PlayerVoiceStop, "OnPlayerVoiceStop", args, 1);
+}
+
+void PawnBindings::NotifyVoiceEffectChange(uint16_t playerId, uint8_t oldEffect, uint8_t newEffect) noexcept {
+    const cell args[3] = {
+        static_cast<cell>(playerId),
+        static_cast<cell>(oldEffect),
+        static_cast<cell>(newEffect)
+    };
+    InvokeCallback(CallbackId::VoiceEffectChange, "OnPlayerVoiceEffectChange", args, 3);
 }
 
 void PawnBindings::InvokeCallback(CallbackId cbId, const char* name, const cell* args, std::size_t count) noexcept {

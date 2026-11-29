@@ -122,7 +122,18 @@ printf "%s\n" \
   "  SvStreamGetListenerVolume(0, 0);" \
   "  SvGetStreamListenerCount(0);" \
   "  SvGetStreamSpeakerCount(0);" \
-  "  printf(\"SmokeAPI natives=108\");" \
+  "  new fxmask;" \
+  "  SvStreamSetRadioClicks(g, true);" \
+  "  SvStreamGetRadioClicks(g);" \
+  "  SvSetPlayerVoiceEffectsAllowed(0, true, SV_VOICE_EFFECT_MASK(SV_VOICE_EFFECT_ROBOT));" \
+  "  SvGetPlayerVoiceEffectsAllowed(0, fxmask);" \
+  "  SvSetPlayerVoiceEffect(0, SV_VOICE_EFFECT_ROBOT, true);" \
+  "  SvGetPlayerVoiceEffect(0);" \
+  "  SvStreamSetVoiceEffect(g, SV_VOICE_EFFECT_RADIO);" \
+  "  SvStreamGetVoiceEffect(g);" \
+  "  SvSetPlayerTalkModes(0, SV_TALK_MODE_TOGGLE | SV_TALK_MODE_VOICE);" \
+  "  SvGetPlayerTalkModes(0);" \
+  "  printf(\"SmokeAPI natives=118\");" \
   "  return 1;" \
   "}" \
   "public SV_VOID:OnPlayerVoiceReady(SV_UINT:playerid) {}" \
@@ -189,7 +200,18 @@ printf "%s\n" \
   "  SvStreamGetListenerVolume(0, 0);" \
   "  SvGetStreamListenerCount(0);" \
   "  SvGetStreamSpeakerCount(0);" \
-  "  printf(\"SmokeAPI natives=108\");" \
+  "  new fxmask;" \
+  "  SvStreamSetRadioClicks(g, true);" \
+  "  SvStreamGetRadioClicks(g);" \
+  "  SvSetPlayerVoiceEffectsAllowed(0, true, SV_VOICE_EFFECT_MASK(SV_VOICE_EFFECT_ROBOT));" \
+  "  SvGetPlayerVoiceEffectsAllowed(0, fxmask);" \
+  "  SvSetPlayerVoiceEffect(0, SV_VOICE_EFFECT_ROBOT, true);" \
+  "  SvGetPlayerVoiceEffect(0);" \
+  "  SvStreamSetVoiceEffect(g, SV_VOICE_EFFECT_RADIO);" \
+  "  SvStreamGetVoiceEffect(g);" \
+  "  SvSetPlayerTalkModes(0, SV_TALK_MODE_TOGGLE | SV_TALK_MODE_VOICE);" \
+  "  SvGetPlayerTalkModes(0);" \
+  "  printf(\"SmokeAPI natives=118\");" \
   "  printf(\"SmokeDL stream=%d\", _:g);" \
   "  return 1;" \
   "}" \
@@ -276,8 +298,8 @@ run_order() {
     echo "ERROR: Found 'File or function is not found' in ${label} server_log.txt"
     exit 1
   fi
-  if ! grep -qF "SmokeAPI natives=108" "$rundir/server_log.txt"; then
-    echo "ERROR: Expected 'SmokeAPI natives=108' not found in ${label} server_log.txt"
+  if ! grep -qF "SmokeAPI natives=118" "$rundir/server_log.txt"; then
+    echo "ERROR: Expected 'SmokeAPI natives=118' not found in ${label} server_log.txt"
     exit 1
   fi
   if ! grep -q "$expected_log" "$rundir/server_log.txt"; then

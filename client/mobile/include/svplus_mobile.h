@@ -5,7 +5,7 @@
  * - Every input/output struct starts with `uint32_t struct_size` initialized by the caller
  *   to `sizeof(the_struct)` (must be at least the V1 size of that struct) for binary
  *   compatibility across SDK header revisions.
- * - For array parameters (`svp_set_player_entries`, `svp_get_speakers`, `svp_get_my_streams`),
+ * - For array parameters (`svp_set_player_entries`, `svp_get_speakers`, `svp_get_recent_speakers`, `svp_get_my_streams`),
  *   element 0's `struct_size` defines the element byte stride used to step all elements.
  *   When a caller supplies a struct larger than known by this library, trailing bytes beyond
  *   what this library recognizes are left untouched and output `struct_size` reports bytes written.
@@ -76,9 +76,14 @@ enum {
     SVP_ERR_UNAVAILABLE = -6
 };
 
+/* Talk modes. Push-to-talk always works; the others only where the server allows them for this
+ * player (svp_status_t.toggle_allowed / voice_detection_allowed), otherwise the SDK uses push-to-talk
+ * without changing the host's saved choice. */
 enum {
     SVP_TALK_MODE_PUSH_TO_TALK = 0,
-    SVP_TALK_MODE_TOGGLE       = 1
+    SVP_TALK_MODE_TOGGLE       = 1,
+    SVP_TALK_MODE_VOICE        = 2  /* Since 1.6.0: voice detection holds a registered key while the player
+                                       speaks (RNNoise speech detection, 600 ms hold after the last word) */
 };
 
 enum {
@@ -105,6 +110,30 @@ enum {
     SVP_ICON_POLICE    = 4,
     SVP_ICON_ADMIN     = 5,
     SVP_ICON_GLOBAL    = 6
+};
+
+/* Player voice effect presets (Since 1.6.0; values match the server's SV_VOICE_EFFECT_*). */
+enum {
+    SVP_VOICE_EFFECT_NONE       = 0,
+    SVP_VOICE_EFFECT_ROBOT      = 1,
+    SVP_VOICE_EFFECT_RADIO      = 2,
+    SVP_VOICE_EFFECT_TELEPHONE  = 3,
+    SVP_VOICE_EFFECT_MEGAPHONE  = 4,
+    SVP_VOICE_EFFECT_CAVE       = 5,
+    SVP_VOICE_EFFECT_HALL       = 6,
+    SVP_VOICE_EFFECT_ALIEN      = 7,
+    SVP_VOICE_EFFECT_MUFFLED    = 8,
+    SVP_VOICE_EFFECT_DEEP       = 9,
+    SVP_VOICE_EFFECT_HIGH       = 10,
+    SVP_VOICE_EFFECT_MONSTER    = 11,
+    SVP_VOICE_EFFECT_CHIPMUNK   = 12,
+    SVP_VOICE_EFFECT_DEMON      = 13,
+    SVP_VOICE_EFFECT_GIANT      = 14,
+    SVP_VOICE_EFFECT_GHOST      = 15,
+    SVP_VOICE_EFFECT_UNDERWATER = 16,
+    SVP_VOICE_EFFECT_CYBORG     = 17,
+    SVP_VOICE_EFFECT_ASTRONAUT  = 18,
+    SVP_VOICE_EFFECT_COUNT      = 19
 };
 
 enum {
@@ -195,6 +224,21 @@ typedef struct svp_config_t {
     uint8_t  micro_noise_suppress; /* 0 or 1 (default 1) */
     uint8_t  talk_mode;            /* SVP_TALK_MODE_* (default PUSH_TO_TALK) */
     uint8_t  deafened;             /* 0 or 1 (default 0) */
+    uint32_t disable_others_effects; /* 0 or 1 (default 0): hear other players without their voice effects
+                                        or the server's stream effects (Since 1.6.0) */
+    uint8_t  loud_guard;           /* 0 or 1 (default 1): loud voice protection, a per-voice limiter that holds
+                                      shouting, clipping microphones and loud music near a loud-speech level (Since 1.6.0) */
+    uint8_t  realistic_3d;         /* 0 or 1 (default 0): headphone 3D, muffles voices behind the camera and far
+                                      away and widens left/right panning (Since 1.6.0) */
+    uint8_t  mic_beep;             /* 0 or 1 (default 0): short local beep when the microphone starts and stops
+                                      transmitting, never sent to other players (Since 1.6.0) */
+    uint8_t  listener_noise_suppress; /* 0 or 1 (default 0 in the SDK, 1 on PC): RNNoise on incoming voices that
+                                      carry background noise; clean voices pass untouched (~1 ms of CPU per
+                                      100 ms per noisy speaker on a desktop, more on phones) (Since 1.6.0) */
+    int32_t  voice_activation_sensitivity; /* 0..100 (default 50): SVP_TALK_MODE_VOICE sensitivity; higher opens on
+                                      quieter speech, lower ignores more background noise (Since 1.6.0) */
+    uint8_t  voice_activation_key; /* Virtual-Key that SVP_TALK_MODE_VOICE holds when the server registered it;
+                                      0 (default) = the first registered key (Since 1.6.0) */
 } svp_config_t;
 
 typedef struct svp_player_entry_t {
@@ -215,7 +259,7 @@ typedef struct svp_status_t {
     uint8_t  transmitting;
     float    input_level;  /* 0.0 to 1.0 */
     uint8_t  server_muted;
-    uint8_t  toggle_allowed;
+    uint8_t  toggle_allowed; /* 1 when SVP_TALK_MODE_TOGGLE works here (1.6.0+ servers decide per player) */
     uint8_t  nearby_list_enabled;
     uint8_t  occlusion_enabled;
     float    latency_ms;   /* < 0 (-1.0f) when unknown */
@@ -223,7 +267,24 @@ typedef struct svp_status_t {
     uint64_t keys_generation;
     uint64_t speakers_generation;
     uint8_t  audio_ready;  /* 1 when initialized BASS output device has been found, 0 otherwise (Since 1.5.0) */
+    uint8_t  mic_monitor;  /* 1 while the local microphone loopback monitor plays (Since 1.6.0) */
+    uint8_t  voice_detection_allowed; /* 1 when the server allows SVP_TALK_MODE_VOICE for this player (Since 1.6.0) */
+    uint8_t  voice_detected; /* 1 while voice detection hears speech (SVP_TALK_MODE_VOICE only) (Since 1.6.0) */
+    uint8_t  voice_activation_key; /* Key voice detection holds while speech is heard; 0 = none, for example no
+                                      key registered yet (SVP_TALK_MODE_VOICE only) (Since 1.6.0) */
 } svp_status_t;
+
+typedef struct svp_voice_effect_state_t {
+    uint32_t struct_size;
+    uint8_t  supported;    /* 1 when the connected server replicates player voice effects */
+    uint8_t  allowed;      /* 1 when the server lets this player choose a voice effect */
+    uint8_t  locked;       /* 1 when the server forced current; the player cannot change it */
+    uint8_t  current;      /* SVP_VOICE_EFFECT_* other players hear right now */
+    uint8_t  selected;     /* Player's choice for this session (svp_set_voice_effect(), reset to none by the server when blocked) */
+    uint8_t  requested;    /* Selection the server stored for this player */
+    uint8_t  reserved[2];
+    uint32_t allowed_mask; /* Bit N set = effect N unlocked for this player (NONE is always allowed) */
+} svp_voice_effect_state_t;
 
 typedef struct svp_stream_tag_t {
     uint32_t color;        /* 0xAARRGGBB (HUD renders opaque alpha 255 and ignores top alpha bits) */
@@ -236,7 +297,7 @@ typedef struct svp_speaker_info_t {
     char             player_name[SVP_MAX_NAME_BYTES];
     char             stream_name[SVP_MAX_STREAM_NAME_BYTES];
     uint32_t         stream_color; /* 0xAARRGGBB (HUD renders opaque alpha 255 and ignores top alpha bits) */
-    uint8_t          icon_id;
+    uint8_t          icon_id;      /* SVP_ICON_*; draw the speaker icon for any value you do not know (newer servers may add icons) */
     uint8_t          blocked;
     uint32_t         tag_count;
     svp_stream_tag_t tags[SVP_MAX_STREAM_TAGS];
@@ -261,6 +322,20 @@ typedef struct svp_tx_stats_t {
     uint64_t tx_count;              /* Increments each time a microphone transmission ends (Since 1.5.0) */
     uint64_t watchdog_trigger_count;/* Total svp_frame() > 1 s watchdog triggers this session (Since 1.5.0) */
 } svp_tx_stats_t;
+
+/* "Recently talked" entry (Since 1.6.0) */
+typedef struct svp_recent_speaker_t {
+    uint32_t struct_size;
+    uint16_t player_id;    /* Player id while last heard; check `connected` before using it */
+    uint8_t  speaking;     /* 1 while this player is speaking now */
+    uint8_t  blocked;      /* 1 when your player entries block this player */
+    uint8_t  connected;    /* 0 once the player left (player_id may belong to someone else now) */
+    uint8_t  reserved[3];
+    uint32_t seconds_ago;  /* Seconds since this player was last heard (0 while speaking) */
+    uint32_t stream_color; /* 0xAARRGGBB of the stream the player was last heard on */
+    char     player_name[SVP_MAX_NAME_BYTES];
+    char     stream_name[SVP_MAX_STREAM_NAME_BYTES];
+} svp_recent_speaker_t;
 
 /** Thread-safe. Returns the C API ABI version (`SVP_API_VERSION`). */
 SVP_API uint32_t svp_get_api_version(void);
@@ -374,7 +449,7 @@ SVP_API svp_result_t svp_get_keys(svp_session_t* session,
 /**
  * Any thread (non-blocking). Since 1.5.0.
  * Atomically snapshots server-registered activation Virtual-Key codes (`AddKey`) and their
- * active state (`1` while held in Push-to-Talk or latched in Toggle mode; `0` when idle,
+ * active state (`1` while held in Push-to-Talk, latched in Toggle mode or held by voice detection; `0` when idle,
  * blocked, suspended, server-muted, or watchdog-stalled), returning total count (`out_count`)
  * and generation counter (`out_generation`, matching `svp_get_keys`).
  * Pass `max_keys == 0` with `out_keys`/`out_active` NULL to query count and generation only;
@@ -442,6 +517,55 @@ SVP_API svp_result_t svp_get_my_streams(svp_session_t* session,
  * most recently completed microphone transmission along with cumulative TX and frame-watchdog counts.
  */
 SVP_API svp_result_t svp_get_tx_stats(svp_session_t* session, svp_tx_stats_t* out_stats);
+
+/** Thread-safe. Since 1.6.0. Returns SVP_VOICE_EFFECT_COUNT (number of presets including NONE). */
+SVP_API uint32_t svp_get_voice_effect_count(void);
+
+/**
+ * Thread-safe. Since 1.6.0. Returns a static English display name for effect (e.g. "Robot"),
+ * or NULL when effect >= SVP_VOICE_EFFECT_COUNT. Hosts may localize names themselves.
+ */
+SVP_API const char* svp_get_voice_effect_name(uint8_t effect);
+
+/**
+ * Any thread (non-blocking). Since 1.6.0. Copies the local player's voice effect permission and
+ * state. Render the effect list disabled unless supported && allowed && !locked; entries whose
+ * bit is clear in allowed_mask stay disabled.
+ */
+SVP_API svp_result_t svp_get_voice_effect_state(svp_session_t* session, svp_voice_effect_state_t* out_state);
+
+/**
+ * Any thread. Since 1.6.0. Stores the player's voice effect choice (SVP_VOICE_EFFECT_*) and sends
+ * it to the server whenever the session supports voice effects (re-sent automatically after a
+ * voice reconnect). The choice lasts for the current game session only: it returns to none when
+ * the player disconnects, and the server resets it to none as soon as it blocks that effect (or
+ * all effects); svp_voice_effect_state_t.selected then reads SVP_VOICE_EFFECT_NONE. Do not
+ * persist it.
+ */
+SVP_API svp_result_t svp_set_voice_effect(svp_session_t* session, uint8_t effect);
+
+/**
+ * Any thread. Since 1.6.0. Starts (enabled != 0) or stops the local microphone loopback monitor
+ * so the player can hear their own voice, including the voice effect other players hear.
+ * Recommend headphones to avoid echo. Stops automatically if the microphone becomes unavailable.
+ */
+SVP_API svp_result_t svp_set_mic_monitor(svp_session_t* session, uint8_t enabled);
+
+/**
+ * Any thread (non-blocking). Since 1.6.0. "Recently talked": up to 10 players heard on the current
+ * server in the last 10 minutes, newest first (UTF-8 strings truncated at codepoint bounds). Names
+ * are captured while players speak, so a player who already left stays listed and can still be
+ * blocked or have the volume changed by name with svp_set_player_entries(). The list empties when
+ * the session ends. Caller initializes `out_speakers[0].struct_size` (array element byte stride,
+ * must be >= `sizeof(svp_recent_speaker_t)` of 1.6.0), or passes NULL / 0 for a count query.
+ * `out_generation` (optional) changes whenever the list needs a redraw; `seconds_ago` keeps
+ * counting without changing it, so refresh that text on a timer.
+ */
+SVP_API svp_result_t svp_get_recent_speakers(svp_session_t* session,
+                                             svp_recent_speaker_t* out_speakers,
+                                             uint32_t max_speakers,
+                                             uint32_t* out_count,
+                                             uint64_t* out_generation);
 
 #ifdef __cplusplus
 } /* extern "C" */

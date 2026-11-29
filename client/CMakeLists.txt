@@ -28,6 +28,70 @@ if(SVPLUS_BUILD_CLIENT_CORE OR (SVPLUS_BUILD_CLIENT AND WIN32 AND CMAKE_SIZEOF_V
         endif()
     endif()
 
+    # RNNoise (static, BSD-3-Clause; microphone noise suppression shared by PC and Android)
+    if(NOT TARGET svplus_rnnoise)
+        set(RNNOISE_DIR "${TP_DIR}/rnnoise")
+        set(_svp_rnnoise_lpc   "${RNNOISE_DIR}/src/celt_lpc.c")
+        set(_svp_rnnoise_pitch "${RNNOISE_DIR}/src/pitch.c")
+        if(MSVC)
+            # MSVC's C compiler has no variable-length arrays: build generated copies of the two
+            # affected files with each VLA turned into an equivalent _alloca() (submodule untouched).
+            # Patterns omit the trailing semicolon because CMake lists split on it.
+            set(_svp_rnnoise_gen "${CMAKE_BINARY_DIR}/generated/rnnoise")
+            file(MAKE_DIRECTORY "${_svp_rnnoise_gen}")
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+                "${_svp_rnnoise_lpc}" "${_svp_rnnoise_pitch}")
+            set(_svp_rnnoise_vla_celt_lpc
+                "opus_val16 xx[n]|opus_val16 *xx = (opus_val16*)_alloca(sizeof(opus_val16)*(n))")
+            set(_svp_rnnoise_vla_pitch
+                "opus_val16 x_lp4[len>>2]|opus_val16 *x_lp4 = (opus_val16*)_alloca(sizeof(opus_val16)*(len>>2))"
+                "opus_val16 y_lp4[lag>>2]|opus_val16 *y_lp4 = (opus_val16*)_alloca(sizeof(opus_val16)*(lag>>2))"
+                "opus_val32 xcorr[max_pitch>>1]|opus_val32 *xcorr = (opus_val32*)_alloca(sizeof(opus_val32)*(max_pitch>>1))"
+                "opus_val32 yy_lookup[maxperiod+1]|opus_val32 *yy_lookup = (opus_val32*)_alloca(sizeof(opus_val32)*(maxperiod+1))")
+            foreach(_svp_rn IN ITEMS celt_lpc pitch)
+                file(READ "${RNNOISE_DIR}/src/${_svp_rn}.c" _svp_rn_src)
+                foreach(_svp_rn_pair IN LISTS _svp_rnnoise_vla_${_svp_rn})
+                    string(FIND "${_svp_rn_pair}" "|" _svp_rn_bar)
+                    string(SUBSTRING "${_svp_rn_pair}" 0 ${_svp_rn_bar} _svp_rn_from)
+                    math(EXPR _svp_rn_to_at "${_svp_rn_bar} + 1")
+                    string(SUBSTRING "${_svp_rn_pair}" ${_svp_rn_to_at} -1 _svp_rn_to)
+                    string(FIND "${_svp_rn_src}" "${_svp_rn_from}" _svp_rn_hit)
+                    if(_svp_rn_hit EQUAL -1)
+                        message(FATAL_ERROR "RNNoise ${_svp_rn}.c changed: '${_svp_rn_from}' not found")
+                    endif()
+                    string(REPLACE "${_svp_rn_from}" "${_svp_rn_to}" _svp_rn_src "${_svp_rn_src}")
+                endforeach()
+                file(WRITE "${_svp_rnnoise_gen}/${_svp_rn}.c.tmp" "#include <malloc.h>\n${_svp_rn_src}")
+                configure_file("${_svp_rnnoise_gen}/${_svp_rn}.c.tmp" "${_svp_rnnoise_gen}/${_svp_rn}.c" COPYONLY)
+            endforeach()
+            set(_svp_rnnoise_lpc   "${_svp_rnnoise_gen}/celt_lpc.c")
+            set(_svp_rnnoise_pitch "${_svp_rnnoise_gen}/pitch.c")
+        endif()
+        add_library(svplus_rnnoise STATIC
+            "${_svp_rnnoise_lpc}"
+            "${RNNOISE_DIR}/src/denoise.c"
+            "${RNNOISE_DIR}/src/kiss_fft.c"
+            "${_svp_rnnoise_pitch}"
+            "${RNNOISE_DIR}/src/rnn.c"
+            "${RNNOISE_DIR}/src/rnn_data.c"
+            "${RNNOISE_DIR}/src/rnn_reader.c"
+        )
+        target_include_directories(svplus_rnnoise SYSTEM PUBLIC "${RNNOISE_DIR}/include")
+        target_include_directories(svplus_rnnoise PRIVATE "${RNNOISE_DIR}/src")
+        # Keep RNNoise's only unprefixed extern helper out of the global namespace shared with Opus.
+        target_compile_definitions(svplus_rnnoise PRIVATE compute_rnn=svplus_rnnoise_compute_rnn _USE_MATH_DEFINES)
+        set_target_properties(svplus_rnnoise PROPERTIES POSITION_INDEPENDENT_CODE ON)
+        if(MSVC)
+            target_compile_options(svplus_rnnoise PRIVATE /W0)
+        else()
+            target_compile_options(svplus_rnnoise PRIVATE -w)
+            target_link_libraries(svplus_rnnoise PRIVATE m)
+        endif()
+        if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.25")
+            set_target_properties(svplus_rnnoise PROPERTIES SYSTEM ON)
+        endif()
+    endif()
+
     add_subdirectory(core)
 endif()
 
@@ -108,6 +172,8 @@ add_library(sampvoice SHARED
     src/audio/BassLoader.hpp
     src/config/ClientConfig.cpp
     src/config/ClientConfig.hpp
+    src/diag/FreezeWatchdog.cpp
+    src/diag/FreezeWatchdog.hpp
     src/diag/ModDiagnostics.cpp
     src/diag/ModDiagnostics.hpp
     src/platform/Win32Platform.cpp

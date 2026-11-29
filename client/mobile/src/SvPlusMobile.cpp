@@ -6,6 +6,7 @@
 #include "svplus/client/PlaybackEngine.hpp"
 #include "svplus/client/Utf8Util.hpp"
 #include "svplus/client/VoiceClient.hpp"
+#include "svplus/client/VoiceEffects.hpp"
 #include "svplus/common/Logger.hpp"
 #include "svplus/common/Protocol.hpp"
 #include "svplus/common/Version.hpp"
@@ -36,16 +37,22 @@ static_assert(svplus::client::kMaxPlayerSlots == SVP_MAX_PLAYERS,
 namespace {
 
 inline constexpr std::size_t kHostV1Size        = sizeof(svp_host_t);
-inline constexpr std::size_t kConfigV1Size      = sizeof(svp_config_t);
+inline constexpr std::size_t kConfigV1Size      = offsetof(svp_config_t, disable_others_effects);
+inline constexpr std::size_t kVoiceFxStateV1Size = sizeof(svp_voice_effect_state_t);
 inline constexpr std::size_t kPlayerEntryV1Size = sizeof(svp_player_entry_t);
 inline constexpr std::size_t kStatusV1Size      = offsetof(svp_status_t, speakers_generation) + sizeof(uint64_t);
 inline constexpr std::size_t kSpeakerInfoV1Size = sizeof(svp_speaker_info_t);
 inline constexpr std::size_t kLocalStreamV1Size = sizeof(svp_local_stream_t);
 inline constexpr std::size_t kTxStatsV1Size     = sizeof(svp_tx_stats_t);
+inline constexpr std::size_t kRecentSpeakerV1Size = sizeof(svp_recent_speaker_t);
 
 static_assert(kStatusV1Size == 168u, "svp_status_t V1 size must remain 168 bytes");
 static_assert(offsetof(svp_status_t, audio_ready) == kStatusV1Size,
               "svp_status_t::audio_ready (V2) must immediately follow V1 fields");
+static_assert(kConfigV1Size == 32u, "svp_config_t V1 size must remain 32 bytes");
+static_assert(sizeof(svp_voice_effect_state_t) == 16u, "svp_voice_effect_state_t V1 size must remain 16 bytes");
+static_assert(SVP_VOICE_EFFECT_COUNT == svplus::protocol::kVoiceEffectCount,
+              "SVP_VOICE_EFFECT_COUNT must match protocol::kVoiceEffectCount");
 
 int64_t steadyNowMs() noexcept {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -143,6 +150,11 @@ bool parseConfigStruct(const svp_config_t* in, CoreConfig& cfg, bool& outDeafene
     cfg.microGain          = defaults.microGain;
     cfg.microNoiseSuppress = defaults.microNoiseSuppress;
     cfg.talkMode           = defaults.talkMode;
+    cfg.disableOthersVoiceEffects = defaults.disableOthersVoiceEffects;
+    cfg.soundLoudGuard     = defaults.soundLoudGuard;
+    cfg.soundRealistic3d   = defaults.soundRealistic3d;
+    cfg.microBeep          = defaults.microBeep;
+    cfg.soundNoiseSuppress = false; // SDK default off: phones pay more CPU per noisy speaker
     outDeafened            = false;
 
     if (!in) {
@@ -163,8 +175,17 @@ bool parseConfigStruct(const svp_config_t* in, CoreConfig& cfg, bool& outDeafene
     wire.micro_gain           = defaults.microGain;
     wire.micro_noise_suppress = defaults.microNoiseSuppress ? 1u : 0u;
     wire.talk_mode            = static_cast<uint8_t>(
-        (defaults.talkMode == TalkMode::Toggle) ? SVP_TALK_MODE_TOGGLE : SVP_TALK_MODE_PUSH_TO_TALK);
+        (defaults.talkMode == TalkMode::Toggle)            ? SVP_TALK_MODE_TOGGLE
+        : (defaults.talkMode == TalkMode::VoiceActivation) ? SVP_TALK_MODE_VOICE
+                                                           : SVP_TALK_MODE_PUSH_TO_TALK);
     wire.deafened             = 0u;
+    wire.disable_others_effects = defaults.disableOthersVoiceEffects ? 1u : 0u;
+    wire.loud_guard           = defaults.soundLoudGuard ? 1u : 0u;
+    wire.realistic_3d         = defaults.soundRealistic3d ? 1u : 0u;
+    wire.mic_beep             = defaults.microBeep ? 1u : 0u;
+    wire.listener_noise_suppress = 0u;
+    wire.voice_activation_sensitivity = defaults.voiceActivationSensitivity;
+    wire.voice_activation_key = defaults.voiceActivationKey;
 
     const std::size_t copyBytes = (std::min)(static_cast<std::size_t>(in->struct_size), sizeof(svp_config_t));
     std::memcpy(&wire, in, copyBytes);
@@ -178,7 +199,16 @@ bool parseConfigStruct(const svp_config_t* in, CoreConfig& cfg, bool& outDeafene
     cfg.microEnable        = (wire.micro_enable != 0u);
     cfg.microGain          = std::clamp(wire.micro_gain, 0, kMaxMicroGain);
     cfg.microNoiseSuppress = (wire.micro_noise_suppress != 0u);
-    cfg.talkMode           = (wire.talk_mode == SVP_TALK_MODE_TOGGLE) ? TalkMode::Toggle : TalkMode::PushToTalk;
+    cfg.talkMode           = (wire.talk_mode == SVP_TALK_MODE_TOGGLE)  ? TalkMode::Toggle
+                           : (wire.talk_mode == SVP_TALK_MODE_VOICE)   ? TalkMode::VoiceActivation
+                                                                       : TalkMode::PushToTalk;
+    cfg.disableOthersVoiceEffects = (wire.disable_others_effects != 0u);
+    cfg.soundLoudGuard     = (wire.loud_guard != 0u);
+    cfg.soundRealistic3d   = (wire.realistic_3d != 0u);
+    cfg.microBeep          = (wire.mic_beep != 0u);
+    cfg.soundNoiseSuppress = (wire.listener_noise_suppress != 0u);
+    cfg.voiceActivationSensitivity = std::clamp(wire.voice_activation_sensitivity, 0, 100);
+    cfg.voiceActivationKey = (wire.voice_activation_key <= 0xFEu) ? wire.voice_activation_key : std::uint8_t{0};
     outDeafened            = (wire.deafened != 0u);
     return true;
 }
@@ -309,7 +339,7 @@ struct svp_session {
                     ? "suspended"
                     : (stalledNow ? "frame_stalled" : (inBlk ? "input_blocked" : nullptr));
 
-                capture.tick(*cfg, blocked, blockReason, voice.isAllowToggleMode());
+                capture.tick(*cfg, blocked, blockReason, voice.isAllowToggleMode(), voice.isAllowVoiceDetection());
 
                 const bool needDisconnect = !connNow &&
                     (audioSawConnected || disconnectPending.exchange(false, std::memory_order_acq_rel));
@@ -516,7 +546,9 @@ SVP_API svp_result_t svp_build_join_payload(svp_session_t* session,
         ext.capabilities =
             static_cast<uint32_t>(PlusCapabilityFlags::AdaptiveJitter) |
             static_cast<uint32_t>(PlusCapabilityFlags::Telemetry) |
-            static_cast<uint32_t>(PlusCapabilityFlags::Mobile);
+            static_cast<uint32_t>(PlusCapabilityFlags::Mobile) |
+            static_cast<uint32_t>(PlusCapabilityFlags::VoiceEffects) |
+            static_cast<uint32_t>(PlusCapabilityFlags::RadioClicks);
         ext.clientBuild = svplus::version::kClientBuild;
 
         std::memcpy(out_buf, &conn, sizeof(conn));
@@ -840,6 +872,9 @@ SVP_API svp_result_t svp_set_suspended(svp_session_t* session, uint8_t suspended
         }
         session->suspended.store(suspended != 0u, std::memory_order_release);
         session->refreshPlaybackDeafen(suspended != 0u ? "mobile_suspend" : "mobile_resume");
+        if (suspended != 0u && audio::CaptureEngine::instance().isMicMonitorEnabled()) {
+            audio::CaptureEngine::instance().setMicMonitorEnabled(false, "mobile_suspend");
+        }
         return SVP_OK;
     } catch (...) {
         return SVP_ERR_INTERNAL;
@@ -996,6 +1031,10 @@ SVP_API svp_result_t svp_get_status(svp_session_t* session, svp_status_t* out_st
         full.keys_generation     = capture.keysGeneration();
         full.speakers_generation = playback.activeSpeakersGeneration();
         full.audio_ready         = session->bass.isAudioReady() ? 1u : 0u;
+        full.mic_monitor         = capture.isMicMonitorEnabled() ? 1u : 0u;
+        full.voice_detection_allowed = voice.isAllowVoiceDetection() ? 1u : 0u;
+        full.voice_detected      = capture.voiceDetected() ? 1u : 0u;
+        full.voice_activation_key = capture.voiceActivationKeyInUse();
 
         std::memcpy(out_status, &full, copyBytes);
         return SVP_OK;
@@ -1052,6 +1091,63 @@ SVP_API svp_result_t svp_get_speakers(svp_session_t* session,
                 copyBoundedUtf8(src.streams[t].name, item.tags[t].name);
             }
 
+            std::memcpy(dstBytes + static_cast<std::size_t>(i) * stride, &item, copyBytes);
+        }
+        return SVP_OK;
+    } catch (...) {
+        return SVP_ERR_INTERNAL;
+    }
+}
+
+SVP_API svp_result_t svp_get_recent_speakers(svp_session_t* session,
+                                             svp_recent_speaker_t* out_speakers,
+                                             uint32_t max_speakers,
+                                             uint32_t* out_count,
+                                             uint64_t* out_generation) {
+    try {
+        if (!session) {
+            return SVP_ERR_INVALID_ARG;
+        }
+        uint32_t stride = 0u;
+        if (max_speakers > 0u) {
+            if (!out_speakers || out_speakers[0].struct_size < kRecentSpeakerV1Size) {
+                return SVP_ERR_INVALID_ARG;
+            }
+            stride = out_speakers[0].struct_size;
+        }
+
+        std::uint64_t generation = 0;
+        const auto recent = audio::PlaybackEngine::instance().recentSpeakersSnapshot(&generation);
+        const uint32_t total = static_cast<uint32_t>(recent.size());
+        if (out_count) {
+            *out_count = total;
+        }
+        if (out_generation) {
+            *out_generation = generation;
+        }
+        if (max_speakers == 0u || recent.empty()) {
+            return SVP_OK;
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        const std::size_t copyBytes = (std::min)(static_cast<std::size_t>(stride), sizeof(svp_recent_speaker_t));
+        auto* dstBytes = reinterpret_cast<std::uint8_t*>(out_speakers);
+        const uint32_t copyN = (std::min)(max_speakers, total);
+        for (uint32_t i = 0; i < copyN; ++i) {
+            const auto& src = recent[i];
+            svp_recent_speaker_t item{};
+            item.struct_size  = static_cast<uint32_t>(copyBytes);
+            item.player_id    = src.playerId;
+            item.speaking     = src.speaking ? 1u : 0u;
+            item.blocked      = src.blocked ? 1u : 0u;
+            item.connected    = src.connected ? 1u : 0u;
+            item.seconds_ago  = src.speaking
+                ? 0u
+                : static_cast<uint32_t>((std::max<std::int64_t>)(
+                      0, std::chrono::duration_cast<std::chrono::seconds>(now - src.lastHeard).count()));
+            item.stream_color = src.streamColor;
+            copyBoundedUtf8(src.playerName, item.player_name);
+            copyBoundedUtf8(src.streamName, item.stream_name);
             std::memcpy(dstBytes + static_cast<std::size_t>(i) * stride, &item, copyBytes);
         }
         return SVP_OK;
@@ -1139,6 +1235,67 @@ SVP_API svp_result_t svp_get_tx_stats(svp_session_t* session, svp_tx_stats_t* ou
         wire.watchdog_trigger_count = session->watchdogTriggerCount.load(std::memory_order_relaxed);
 
         std::memcpy(out_stats, &wire, copyBytes);
+        return SVP_OK;
+    } catch (...) {
+        return SVP_ERR_INTERNAL;
+    }
+}
+
+SVP_API uint32_t svp_get_voice_effect_count(void) {
+    return static_cast<uint32_t>(SVP_VOICE_EFFECT_COUNT);
+}
+
+SVP_API const char* svp_get_voice_effect_name(uint8_t effect) {
+    if (effect >= SVP_VOICE_EFFECT_COUNT) {
+        return nullptr;
+    }
+    return audio::voiceFxEnglishName(effect);
+}
+
+SVP_API svp_result_t svp_get_voice_effect_state(svp_session_t* session, svp_voice_effect_state_t* out_state) {
+    try {
+        if (!session || !out_state || out_state->struct_size < kVoiceFxStateV1Size) {
+            return SVP_ERR_INVALID_ARG;
+        }
+        const uint32_t callerSize = out_state->struct_size;
+        const auto st = net::VoiceClient::instance().voiceEffectState();
+
+        svp_voice_effect_state_t wire{};
+        const std::size_t copyBytes = (std::min)(static_cast<std::size_t>(callerSize), sizeof(svp_voice_effect_state_t));
+        wire.struct_size  = static_cast<uint32_t>(copyBytes);
+        wire.supported    = st.supported ? 1u : 0u;
+        wire.allowed      = st.allowed ? 1u : 0u;
+        wire.locked       = st.locked ? 1u : 0u;
+        wire.current      = st.current;
+        wire.selected     = net::VoiceClient::instance().desiredVoiceEffect();
+        wire.requested    = st.requested;
+        wire.allowed_mask = st.allowedMask;
+
+        std::memcpy(out_state, &wire, copyBytes);
+        return SVP_OK;
+    } catch (...) {
+        return SVP_ERR_INTERNAL;
+    }
+}
+
+SVP_API svp_result_t svp_set_voice_effect(svp_session_t* session, uint8_t effect) {
+    try {
+        if (!session || effect >= SVP_VOICE_EFFECT_COUNT) {
+            return SVP_ERR_INVALID_ARG;
+        }
+        net::VoiceClient::instance().setDesiredVoiceEffect(effect);
+        return SVP_OK;
+    } catch (...) {
+        return SVP_ERR_INTERNAL;
+    }
+}
+
+SVP_API svp_result_t svp_set_mic_monitor(svp_session_t* session, uint8_t enabled) {
+    try {
+        if (!session) {
+            return SVP_ERR_INVALID_ARG;
+        }
+        audio::CaptureEngine::instance().setMicMonitorEnabled(enabled != 0u, enabled != 0u ? "sdk" : "sdk_stop");
         return SVP_OK;
     } catch (...) {
         return SVP_ERR_INTERNAL;

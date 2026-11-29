@@ -1,11 +1,11 @@
 # Complete API Reference (`sampvoice.inc`)
 
-Exhaustive Pawn reference for all **108 natives**, **8 callbacks**, enums, handle tags, and constants defined in [`sampvoice.inc`](../sampvoice.inc).
+Exhaustive Pawn reference for all **118 natives**, **9 callbacks**, enums, handle tags, and constants defined in [`sampvoice.inc`](../sampvoice.inc).
 
 > [!NOTE]
 > **Client Compatibility Legend (`Client` column):**
 > * **All clients** — works on legacy `CyberMor 3.x`, `AmyrAhmady`, Android 3.x launchers, and all SampVoice Plus versions.
-> * **Plus `1.0.0+` / `1.1.0+` / `1.2.0+` / `1.3.0+`** — enhanced client feature requiring that desktop `sampvoice.asi` version or newer (older clients stay connected without errors; where applicable, the note explains fallback behavior).
+> * **Plus `1.0.0+` / `1.1.0+` / `1.2.0+` / `1.3.0+` / `1.6.0+`** — enhanced client feature requiring that desktop `sampvoice.asi` version or newer (older clients stay connected without errors; where applicable, the note explains fallback behavior).
 >
 > For packet layouts, rate limits, and wire-level fallback behavior, see **[Under the Hood — Wire Protocol](under-the-hood.md#3-wire-protocol-v11--v12)**.
 
@@ -18,8 +18,9 @@ Exhaustive Pawn reference for all **108 natives**, **8 callbacks**, enums, handl
 * [4. Player Microphone, Activation Keys, Mutes & Listener Control](#4-player-microphone-activation-keys-mutes--listener-control)
 * [5. Stream Creation & Lifecycle Natives](#5-stream-creation--lifecycle-natives)
 * [6. Stream Parameter Natives](#6-stream-parameter-natives)
-* [7. DX8 Audio Effect Natives](#7-dx8-audio-effect-natives)
-* [8. Pawn Callbacks (`8` total)](#8-pawn-callbacks-8-total)
+* [7. Audio Effects - Streams (DX8 & Voice Effect Presets)](#7-audio-effects---streams-dx8--voice-effect-presets)
+* [8. Audio Effects - Players (Voice Effect Natives)](#8-audio-effects---players-voice-effect-natives)
+* [9. Pawn Callbacks (`9` total)](#9-pawn-callbacks-9-total)
 
 ---
 
@@ -27,10 +28,10 @@ Exhaustive Pawn reference for all **108 natives**, **8 callbacks**, enums, handl
 
 ```pawn
 #define SV_PLUS_VERSION_MAJOR   1
-#define SV_PLUS_VERSION_MINOR   5
+#define SV_PLUS_VERSION_MINOR   6
 #define SV_PLUS_VERSION_PATCH   0
-#define SV_PLUS_VERSION_NUMBER  10500
-#define SV_PLUS_VERSION_STRING  "1.5.0"
+#define SV_PLUS_VERSION_NUMBER  10600
+#define SV_PLUS_VERSION_STRING  "1.6.0"
 
 #define SV_VERSION              11  // Legacy SampVoice 3.x protocol
 #define SV_PLUS_VERSION         12  // SampVoice Plus extended protocol
@@ -38,6 +39,8 @@ Exhaustive Pawn reference for all **108 natives**, **8 callbacks**, enums, handl
 #define SV_CAP_ADAPTIVE_JITTER  (1 << 1)
 #define SV_CAP_TELEMETRY        (1 << 2)
 #define SV_CAP_MOBILE           (1 << 4)
+#define SV_CAP_VOICE_EFFECTS    (1 << 5)  // Since 1.6.0: hears and selects player voice effects
+#define SV_CAP_RADIO_CLICKS     (1 << 6)  // Since 1.6.0: plays stream radio clicks
 
 #define SV_VOICE_STATUS_OK          0
 #define SV_VOICE_STATUS_NO_MICRO    1
@@ -60,6 +63,16 @@ Exhaustive Pawn reference for all **108 natives**, **8 callbacks**, enums, handl
 
 #define SV_STAT_COUNT           30
 #define SV_PSTAT_COUNT          8
+
+#define SV_VOICE_EFFECT_NONE        0   // Since 1.6.0 (full list in section 8)
+#define SV_VOICE_EFFECT_COUNT       19
+#define SV_VOICE_EFFECT_MASK(%0)    (1 << (%0))
+#define SV_VOICE_EFFECT_MASK_ALL    (0xFFFFFFFF)
+
+#define SV_TALK_MODE_PRESS          (1)  // Since 1.6.0 (see "Talk Modes" in section 4)
+#define SV_TALK_MODE_TOGGLE         (2)
+#define SV_TALK_MODE_VOICE          (4)
+#define SV_TALK_MODE_ALL            (SV_TALK_MODE_PRESS | SV_TALK_MODE_TOGGLE | SV_TALK_MODE_VOICE)
 ```
 
 *(Full `SV_STAT_*` (`0..29`) and `SV_PSTAT_*` (`0..7`) indices and units are listed in [Server & Player Statistics](#server-statistics-constants-sv_stat_-since-140).)*
@@ -178,6 +191,29 @@ enum SV_PARAMETER
 | `bool:SvDisableListener(playerid)` | Suppresses all inbound voice audio for `playerid` server-side while keeping stream memberships (`F11` displays *"listening is disabled by the server"* on Plus clients). | `true` on transition enabled -> disabled; `false` otherwise. | `1.0.0` | All clients |
 | `bool:SvCheckListener(playerid)` | Checks whether `playerid` has voice listening enabled (`true` by default). | `true` if listening enabled; `false` if disabled or invalid. | `1.0.0` | All clients |
 
+### Talk Modes (`Since 1.6.0`)
+
+Push-to-talk (hold the key) always works. **Toggle** (tap to start, tap to stop) and **Voice detection** (the client holds one of the player's keys while they speak) are off for every player until the script allows them, so the server decides who may use them and when: VIPs, a job, only while not on the phone, and so on. Combine the constants with `|`; `SV_TALK_MODE_PRESS` is implied in every value and unknown bits are ignored (`0` means push-to-talk only). The setting reaches the player at once (Plus `1.2.0+` clients follow the toggle bit, `1.6.0+` clients both bits; the PC client and Android launchers built on the `1.6.0` SDK offer voice detection) and is reset when the player leaves. A mode the server does not allow shows grayed out in the player's menu and push-to-talk is used, without touching the player's saved choice.
+
+Voice detection presses and releases a real key, so `OnPlayerActivationKeyPress` / `OnPlayerActivationKeyRelease` and `SvBindKeyToStream` work unchanged; it holds the key the player picked (when the server registered it) or the first key the server registered for them. Legacy `3.x` clients and legacy Android launchers only have push-to-talk.
+
+| Native | Description | Return / Invalid Cases | Since | Client |
+| :--- | :--- | :--- | :---: | :---: |
+| `bool:SvSetPlayerTalkModes(playerid, modes)` | Sets the talk modes `playerid` may use (`SV_TALK_MODE_*`, combined with `\|`). Replaces `sampvoice.allow_toggle_mode` (removed in `1.6.0`). | `true` if the player has a voice client; `false` if invalid or no voice client. | `1.6.0` | Toggle: `Plus 1.2.0+`; voice detection: `Plus 1.6.0+` |
+| `SvGetPlayerTalkModes(playerid)` | Returns the talk modes allowed for `playerid`. | `SV_TALK_MODE_*` bits (always including `SV_TALK_MODE_PRESS`), or `0` if invalid or no voice client. | `1.6.0` | Server only |
+
+```pawn
+// VIPs may use every mode; everyone else keeps push-to-talk.
+public SV_VOID:OnPlayerVoiceReady(SV_UINT:playerid)
+{
+    if (IsPlayerVip(playerid)) SvSetPlayerTalkModes(playerid, SV_TALK_MODE_ALL);
+}
+
+// On the phone: push-to-talk only. Call ended: toggle and voice detection again.
+SvSetPlayerTalkModes(playerid, SV_TALK_MODE_PRESS);
+SvSetPlayerTalkModes(playerid, SV_TALK_MODE_TOGGLE | SV_TALK_MODE_VOICE);
+```
+
 ---
 
 ## 5. Stream Creation & Lifecycle Natives
@@ -203,7 +239,7 @@ enum SV_PARAMETER
 > [!IMPORTANT]
 > **Standard GTA Objects vs Streamer Dynamic Objects:** `SvCreateSLStreamAtObject` and `SvCreateDLStreamAtObject` only work with standard global object IDs from **`CreateObject`**, because both server and client look up that ID in SA-MP's global object table. Streamer objects (`CreateDynamicObject`) use internal plugin IDs that map to changing per-player object slots, causing silence or audio on the wrong object. For Streamer objects, use **`SvCreateDLStreamAtPoint`** with the object's coordinates (`worldid`, `interiorid`) and update moving objects cleanly via a timer calling `SvUpdatePositionForLPStream`.
 
-### Stream Control & Inspection (`20` Natives)
+### Stream Control & Inspection (`22` Natives)
 
 | Native | Description | Return / Invalid Cases | Since | Client |
 | :--- | :--- | :--- | :---: | :---: |
@@ -213,6 +249,8 @@ enum SV_PARAMETER
 | `SvGetStreamPriority(SV_STREAM:stream)` | Queries configured priority on `stream` (`0` = default). | Priority `>= 0`, or `-1` if invalid stream. | `1.4.0` | All clients |
 | `SvGetStreamPriorityDuck(SV_STREAM:stream)` | Queries configured duck retention percentage on `stream` (`0..100`, default `50`). Stored even when `priority == 0` (has no effect while priority is `0`). | `0..100`, or `-1` if invalid stream. | `1.5.0` | All clients |
 | `bool:SvStreamSetIcon(SV_STREAM:stream, const icon[])` | Sets HUD icon for Speaker List & 3D overhead: `"speaker"` (default), `"radio"`, `"phone"`, `"megaphone"`, `"police"`, `"admin"`, or `"global"`. Unknown names log one warning and fall back to `"speaker"`. | `true` if stream valid; `false` if invalid stream or AMX string. | `1.0.0` | `Plus 1.0.0+` |
+| `bool:SvStreamSetRadioClicks(SV_STREAM:stream, bool:enabled)` | Plays a short key-up click before the first voice of every transmission on `stream` and a squelch tail `~250 ms` after it ends (off by default). Clicks follow the stream volume, panning, distance, and DX8 effects. Listeners who disabled other players' voice effects still hear them. | `true` if valid stream; `false` if invalid. | `1.6.0` | `Plus 1.6.0+` (older clients play voice without clicks) |
+| `bool:SvStreamGetRadioClicks(SV_STREAM:stream)` | Queries whether radio clicks are enabled on `stream`. | `true` if enabled; `false` if disabled or invalid stream. | `1.6.0` | Server only |
 | `bool:SvStreamSetName(SV_STREAM:stream, const name[])` | Renames stream at runtime (max 128 bytes) without changing handle. Same name sends zero network updates. Plus `1.3.0+` updates tags live without audio restarts; older clients refresh cleanly during silence. | `true` if valid stream; `false` on invalid handle or bad AMX address. | `1.3.0` | `live`: `Plus 1.3.0+` (fallback older) |
 | `bool:SvStreamSetColor(SV_STREAM:stream, color)` | Recolors stream at runtime using server's `legacy_color_format` conversion. Same raw color sends zero network updates. | `true` if valid stream; `false` on invalid handle. | `1.3.0` | `live`: `Plus 1.3.0+` (fallback older) |
 | `bool:SvStreamGetName(SV_STREAM:stream, name[], size = sizeof name)` | Copies stream name into `name`. | `true` on success; `false` without writing if invalid `stream`, `name`, or `size <= 0`. | `1.3.0` | Server only |
@@ -271,7 +309,7 @@ enum SV_PARAMETER
 
 ---
 
-## 7. DX8 Audio Effect Natives
+## 7. Audio Effects - Streams (DX8 & Voice Effect Presets)
 
 > [!NOTE]
 > * All `SvEffectCreate*` and `SvEffectUpdate*` natives reject non-finite float parameters (`NaN`, `±Inf`) with a rate-limited `[sv+:WRN]` and return `0`. Valid negative DX8 dB values are accepted.
@@ -302,9 +340,83 @@ enum SV_PARAMETER
 | `SvEffectDelete(SV_EFFECT:effect)` | Deletes `effect` and removes it from all streams. *(Declared `SV_VOID:`.)* | `1` if active & deleted; `0` if invalid or already deleted. | `1.0.0` | All clients |
 | `bool:SvIsValidEffect(SV_EFFECT:effect)` | Checks whether `effect` resolves to an active effect (`0` / deleted / stale handles return `false`). | `true` if active; `false` otherwise. | `1.2.0` | Server only |
 
+### Stream Voice Effect Presets (`Since 1.6.0`)
+
+The same **18 voice effects** players use ([table in section 8](#8-audio-effects---players-voice-effect-natives)) can also be applied to a whole stream: every voice on it gets the effect (a radio channel with `SV_VOICE_EFFECT_RADIO`, a cave zone with `SV_VOICE_EFFECT_CAVE`, a helmet intercom with `SV_VOICE_EFFECT_ASTRONAUT`...).
+
+* **Who hears it:** Plus `1.6.0+` listeners (PC, and Android launchers built on the `1.6.0` SDK). Their client runs the preset and **skips the stream's DX8 effects**.
+* **Older clients** (legacy `3.x`, Plus before `1.6.0`, Android launchers without the `1.6.0` SDK) do not know the presets and keep hearing the stream's **DX8 effects**. Attach both to give every client an effect: the DX8 filter is the fallback, the preset is what Plus `1.6.0+` hears.
+* **Order:** a speaker's player voice effect is applied first, then the stream preset (Robot speaker on a Radio channel).
+* **Listener opt-out:** players with *"Disable voice effects on other players"* hear the stream without the preset and without DX8 effects.
+
+| Native | Description | Return / Invalid Cases | Since | Client |
+| :--- | :--- | :--- | :---: | :---: |
+| `bool:SvStreamSetVoiceEffect(SV_STREAM:stream, effect)` | Applies `effect` (`SV_VOICE_EFFECT_*`) to every voice on `stream`; `SV_VOICE_EFFECT_NONE` removes it. Listeners attached later receive it automatically. | `true` if valid stream; `false` if invalid stream or `effect` out of range (logs a rate-limited `[sv+:WRN]`). | `1.6.0` | `Plus 1.6.0+` (older clients keep the stream's DX8 effects) |
+| `SvStreamGetVoiceEffect(SV_STREAM:stream)` | Returns the stream's voice effect preset. | `SV_VOICE_EFFECT_*` (`0` = none or invalid stream). | `1.6.0` | Server only |
+
+```pawn
+// Faction radio: DX8 radio filter for older clients, the Radio preset for Plus 1.6.0+.
+new SV_GSTREAM:radio = SvCreateGStream(0x3498DBFF, "Police radio");
+new SV_EFFECT:eq = SvEffectCreateParameq(0, 1800.0, 12.0, -5.0);
+SvEffectAttachStream(eq, radio);
+SvStreamSetVoiceEffect(radio, SV_VOICE_EFFECT_RADIO);
+```
+
 ---
 
-## 8. Pawn Callbacks (`8` total)
+## 8. Audio Effects - Players (Voice Effect Natives)
+
+A player voice effect changes one player's own voice, heard by every Plus `1.6.0+` listener on **any** stream (proximity, radio, phone, megaphone...). Stream effects (DX8 or a [stream voice effect preset](#stream-voice-effect-presets-since-160)) keep applying on top (Robot over a radio channel). Each listener's client processes the effect, so the server always controls it: a modified client cannot be heard with an effect the server did not allow.
+
+* **Permission (off by default):** `SvSetPlayerVoiceEffectsAllowed` lets the player pick an effect in `F11` → **Microphone** (Plus `1.6.0+` PC) or in a launcher built on the Android SDK. Tie it to VIP, admin rank, events, or anything else. `mask` unlocks only some effects (`SV_VOICE_EFFECT_MASK(SV_VOICE_EFFECT_ROBOT) | SV_VOICE_EFFECT_MASK(SV_VOICE_EFFECT_DEEP)`); `SV_VOICE_EFFECT_NONE` is always allowed.
+* **Player choice:** lasts for the current session only (the client never saves it; every connection starts with `SV_VOICE_EFFECT_NONE`). The server keeps a choice only while that effect is allowed: revoking the permission, or leaving the chosen effect out of a new `mask`, resets it to none at once (the player's list shows *None*), so granting the permission again never brings an old effect back.
+* **Script-applied effects:** `SvSetPlayerVoiceEffect` applies an effect immediately, even without permission (gas mask, helmet, disguised voice, NPC robot). With `locked = true` the player cannot change it; with `locked = false` the player's next choice replaces it. `SvSetPlayerVoiceEffect(playerid, SV_VOICE_EFFECT_NONE)` removes the script effect and restores the player's own choice (when allowed); `SvSetPlayerVoiceEffect(playerid, SV_VOICE_EFFECT_NONE, true)` forces no effect.
+* **Legacy speakers:** script-applied effects also work on players using legacy `3.x` clients (only listeners need Plus `1.6.0+`). Listeners on older clients hear the voice without the effect.
+* **Listener opt-out:** players can enable *"Disable voice effects on other players"* to hear everyone without player voice effects or stream effects (voice effect presets and DX8).
+
+| ID | Constant | Effect |
+| :---: | :--- | :--- |
+| `0` | `SV_VOICE_EFFECT_NONE` | No effect |
+| `1` | `SV_VOICE_EFFECT_ROBOT` | Metallic ring-modulated robot |
+| `2` | `SV_VOICE_EFFECT_RADIO` | Band-limited, slightly overdriven walkie-talkie |
+| `3` | `SV_VOICE_EFFECT_TELEPHONE` | Narrow telephone line |
+| `4` | `SV_VOICE_EFFECT_MEGAPHONE` | Hard-driven megaphone horn |
+| `5` | `SV_VOICE_EFFECT_CAVE` | Long echo with cave reverb |
+| `6` | `SV_VOICE_EFFECT_HALL` | Large hall reverb |
+| `7` | `SV_VOICE_EFFECT_ALIEN` | Raised pitch, ring modulation, and flanger |
+| `8` | `SV_VOICE_EFFECT_MUFFLED` | Covered mouth (gas mask, helmet) |
+| `9` | `SV_VOICE_EFFECT_DEEP` | Deeper voice (−4 semitones) |
+| `10` | `SV_VOICE_EFFECT_HIGH` | Higher voice (+4 semitones) |
+| `11` | `SV_VOICE_EFFECT_MONSTER` | Very deep growl (−8 semitones) |
+| `12` | `SV_VOICE_EFFECT_CHIPMUNK` | Squeaky chipmunk (+7 semitones) |
+| `13` | `SV_VOICE_EFFECT_DEMON` | Octave-down double voice with grit and reverb |
+| `14` | `SV_VOICE_EFFECT_GIANT` | Deep voice in a big space (−6 semitones) |
+| `15` | `SV_VOICE_EFFECT_GHOST` | Detuned, wavering, distant voice |
+| `16` | `SV_VOICE_EFFECT_UNDERWATER` | Muffled, bubbling wobble |
+| `17` | `SV_VOICE_EFFECT_CYBORG` | Deeper robot (−3 semitones) |
+| `18` | `SV_VOICE_EFFECT_ASTRONAUT` | Helmet radio with a small echo |
+
+| Native | Description | Return / Invalid Cases | Since | Client |
+| :--- | :--- | :--- | :---: | :---: |
+| `bool:SvSetPlayerVoiceEffectsAllowed(playerid, bool:allowed, mask = SV_VOICE_EFFECT_MASK_ALL)` | Grants or revokes the player's permission to choose a voice effect and sets which effects are unlocked (`mask`, bit `N` = effect `N`). Revoking (or removing the current effect from `mask`) removes it for listeners immediately, unless a script effect is active. | `true` if the player has the voice plugin; `false` otherwise. | `1.6.0` | Choosing and hearing: `Plus 1.6.0+` |
+| `bool:SvGetPlayerVoiceEffectsAllowed(playerid, &mask = 0)` | Queries the permission and writes the unlocked mask into `mask`. | `true` if allowed; `false` if not allowed or no voice plugin (`mask` = `0`). | `1.6.0` | Server only |
+| `bool:SvSetPlayerVoiceEffect(playerid, effect, bool:locked = false)` | Applies `effect` (`SV_VOICE_EFFECT_*`) to the player's voice immediately, regardless of permission. `locked = true` keeps the player from changing it. `SV_VOICE_EFFECT_NONE` with `locked = false` removes the script effect and restores the player's own choice. | `true` on success; `false` if no voice plugin or `effect` out of range (logs a rate-limited `[sv+:WRN]`). | `1.6.0` | Any speaker; heard by `Plus 1.6.0+` |
+| `SvGetPlayerVoiceEffect(playerid)` | Returns the effect other players hear right now. | `SV_VOICE_EFFECT_*` (`0` = none or no voice plugin). | `1.6.0` | Server only |
+
+```pawn
+// VIP: unlock every effect. Basic VIP: only three.
+SvSetPlayerVoiceEffectsAllowed(playerid, true);
+SvSetPlayerVoiceEffectsAllowed(playerid, true,
+    SV_VOICE_EFFECT_MASK(SV_VOICE_EFFECT_ROBOT) | SV_VOICE_EFFECT_MASK(SV_VOICE_EFFECT_RADIO) | SV_VOICE_EFFECT_MASK(SV_VOICE_EFFECT_DEEP));
+
+// Gas mask on: force a muffled voice. Off: give the player back their own choice.
+SvSetPlayerVoiceEffect(playerid, SV_VOICE_EFFECT_MUFFLED, true);
+SvSetPlayerVoiceEffect(playerid, SV_VOICE_EFFECT_NONE);
+```
+
+---
+
+## 9. Pawn Callbacks (`9` total)
 
 `SV_VOID:` expands to empty in `sampvoice.inc` (full `YSI_Coding\y_hooks` and standard `pawncc` compatibility — omit or keep `SV_VOID:` freely). All callbacks are invoked asynchronously on the server main tick across every loaded script:
 
@@ -317,6 +429,7 @@ forward SV_VOID:OnPlayerVoiceUnmute(SV_UINT:playerid, bool:expired);
 forward SV_VOID:OnPlayerVoiceReady(SV_UINT:playerid);
 forward SV_VOID:OnPlayerVoiceStart(SV_UINT:playerid);
 forward SV_VOID:OnPlayerVoiceStop(SV_UINT:playerid);
+forward SV_VOID:OnPlayerVoiceEffectChange(SV_UINT:playerid, SV_UINT:oldeffect, SV_UINT:neweffect);
 ```
 
 | Callback | When It Fires | Since | Client |
@@ -329,3 +442,4 @@ forward SV_VOID:OnPlayerVoiceStop(SV_UINT:playerid);
 | `OnPlayerVoiceReady(playerid)` | Fired once per connection right after the UDP voice handshake completes, so `SvIsPlayerVoiceReady(playerid)` is already `true`. Never re-fired on NAT changes or GMX. *(Scripts loaded later should check `SvIsPlayerVoiceReady` directly.)* | `1.2.0` | All clients |
 | `OnPlayerVoiceStart(playerid)` | Fired once the server accepts voice frames while `playerid` is unmuted, holding an active key (or `SvStartRecord`), and attached as a speaker on `>= 1` stream. Persists across GMX (`SvIsPlayerSpeaking`). | `1.2.0` | All clients |
 | `OnPlayerVoiceStop(playerid)` | Fired after `> 1000 ms` without accepted voice frames (or `~1000 ms` after being server-muted mid-speech). **Not** called on disconnect — scripts caching speaking state should reset it in `OnPlayerDisconnect`. | `1.2.0` | All clients |
+| `OnPlayerVoiceEffectChange(playerid, oldeffect, neweffect)` | Fired on the next server tick whenever the effect other players hear from `playerid` changes (player choice, permission or `mask` change, or `SvSetPlayerVoiceEffect`). Not fired on disconnect. | `1.6.0` | All clients (effect heard by `Plus 1.6.0+`) |

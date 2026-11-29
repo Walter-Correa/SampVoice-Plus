@@ -1,6 +1,6 @@
 /*
  * SampVoice Plus
- * Version: 1.5.0
+ * Version: 1.6.0
  * Repository: https://github.com/Walter-Correa/SampVoice-Plus
  * Documentation: docs/api-reference.md
  */
@@ -15,10 +15,10 @@
 // -----------------------------------------------------------------------------
 
 #define SV_PLUS_VERSION_MAJOR   1
-#define SV_PLUS_VERSION_MINOR   5
+#define SV_PLUS_VERSION_MINOR   6
 #define SV_PLUS_VERSION_PATCH   0
-#define SV_PLUS_VERSION_NUMBER  10500
-#define SV_PLUS_VERSION_STRING  "1.5.0"
+#define SV_PLUS_VERSION_NUMBER  10600
+#define SV_PLUS_VERSION_STRING  "1.6.0"
 
 // -----------------------------------------------------------------------------
 // Constants & Tags
@@ -30,6 +30,8 @@
 #define SV_CAP_ADAPTIVE_JITTER  (1 << 1)
 #define SV_CAP_TELEMETRY        (1 << 2)
 #define SV_CAP_MOBILE           (1 << 4)
+#define SV_CAP_VOICE_EFFECTS    (1 << 5)
+#define SV_CAP_RADIO_CLICKS     (1 << 6)
 
 #define SV_VOICE_STATUS_OK          0
 #define SV_VOICE_STATUS_NO_MICRO    1
@@ -44,6 +46,36 @@
 #define SV_STREAM_TYPE_DL_VEHICLE   6
 #define SV_STREAM_TYPE_DL_PLAYER    7
 #define SV_STREAM_TYPE_DL_OBJECT    8
+
+#define SV_VOICE_EFFECT_NONE        0
+#define SV_VOICE_EFFECT_ROBOT       1
+#define SV_VOICE_EFFECT_RADIO       2
+#define SV_VOICE_EFFECT_TELEPHONE   3
+#define SV_VOICE_EFFECT_MEGAPHONE   4
+#define SV_VOICE_EFFECT_CAVE        5
+#define SV_VOICE_EFFECT_HALL        6
+#define SV_VOICE_EFFECT_ALIEN       7
+#define SV_VOICE_EFFECT_MUFFLED     8
+#define SV_VOICE_EFFECT_DEEP        9
+#define SV_VOICE_EFFECT_HIGH        10
+#define SV_VOICE_EFFECT_MONSTER     11
+#define SV_VOICE_EFFECT_CHIPMUNK    12
+#define SV_VOICE_EFFECT_DEMON       13
+#define SV_VOICE_EFFECT_GIANT       14
+#define SV_VOICE_EFFECT_GHOST       15
+#define SV_VOICE_EFFECT_UNDERWATER  16
+#define SV_VOICE_EFFECT_CYBORG      17
+#define SV_VOICE_EFFECT_ASTRONAUT   18
+#define SV_VOICE_EFFECT_COUNT       19
+
+#define SV_VOICE_EFFECT_MASK(%0)    (1 << (%0))
+#define SV_VOICE_EFFECT_MASK_ALL    (0xFFFFFFFF)
+
+// Talk modes allowed per player (SvSetPlayerTalkModes). Combine with |; push-to-talk is always allowed.
+#define SV_TALK_MODE_PRESS          (1)
+#define SV_TALK_MODE_TOGGLE         (2)
+#define SV_TALK_MODE_VOICE          (4)
+#define SV_TALK_MODE_ALL            (SV_TALK_MODE_PRESS | SV_TALK_MODE_TOGGLE | SV_TALK_MODE_VOICE)
 
 #define SV_STAT_UPTIME              0
 #define SV_STAT_WORKER_THREADS      1
@@ -198,6 +230,8 @@ native SV_BOOL:SvSetStreamPriority(SV_STREAM:stream, SV_UINT:priority = 0, SV_UI
 native SV_INT:SvGetStreamPriority(SV_STREAM:stream);
 native SV_INT:SvGetStreamPriorityDuck(SV_STREAM:stream);
 native SV_BOOL:SvStreamSetIcon(SV_STREAM:stream, const SV_STR:icon[]);
+native SV_BOOL:SvStreamSetRadioClicks(SV_STREAM:stream, SV_BOOL:enabled);
+native SV_BOOL:SvStreamGetRadioClicks(SV_STREAM:stream);
 native SV_BOOL:SvStreamSetName(SV_STREAM:stream, const SV_STR:name[]);
 native SV_BOOL:SvStreamSetColor(SV_STREAM:stream, SV_UINT:color);
 native SV_BOOL:SvStreamGetName(SV_STREAM:stream, SV_STR:name[], SV_UINT:size = sizeof name);
@@ -248,7 +282,7 @@ native SV_VOID:SvStreamParameterSlideTo(SV_STREAM:stream, SV_PARAMETER:parameter
 native SV_VOID:SvStreamParameterSlide(SV_STREAM:stream, SV_PARAMETER:parameter, SV_FLOAT:deltavalue, SV_UINT:time);
 
 // -----------------------------------------------------------------------------
-// Audio Effects
+// Audio Effects - Streams
 // -----------------------------------------------------------------------------
 
 native SV_EFFECT:SvEffectCreateChorus(SV_INT:priority, SV_FLOAT:wetdrymix, SV_FLOAT:depth, SV_FLOAT:feedback, SV_FLOAT:frequency, SV_UINT:waveform, SV_FLOAT:delay, SV_UINT:phase);
@@ -273,6 +307,24 @@ native SV_VOID:SvEffectAttachStream(SV_EFFECT:effect, SV_STREAM:stream);
 native SV_VOID:SvEffectDetachStream(SV_EFFECT:effect, SV_STREAM:stream);
 native SV_VOID:SvEffectDelete(SV_EFFECT:effect);
 native SV_BOOL:SvIsValidEffect(SV_EFFECT:effect);
+native SV_BOOL:SvStreamSetVoiceEffect(SV_STREAM:stream, SV_UINT:effect);
+native SV_INT:SvStreamGetVoiceEffect(SV_STREAM:stream);
+
+// -----------------------------------------------------------------------------
+// Audio Effects - Players
+// -----------------------------------------------------------------------------
+
+native SV_BOOL:SvSetPlayerVoiceEffectsAllowed(SV_UINT:playerid, SV_BOOL:allowed, SV_UINT:mask = SV_VOICE_EFFECT_MASK_ALL);
+native SV_BOOL:SvGetPlayerVoiceEffectsAllowed(SV_UINT:playerid, &SV_UINT:mask = 0);
+native SV_BOOL:SvSetPlayerVoiceEffect(SV_UINT:playerid, SV_UINT:effect, SV_BOOL:locked = SV_FALSE);
+native SV_INT:SvGetPlayerVoiceEffect(SV_UINT:playerid);
+
+// -----------------------------------------------------------------------------
+// Talk Modes
+// -----------------------------------------------------------------------------
+
+native SV_BOOL:SvSetPlayerTalkModes(SV_UINT:playerid, SV_UINT:modes);
+native SV_INT:SvGetPlayerTalkModes(SV_UINT:playerid);
 
 // -----------------------------------------------------------------------------
 // Callbacks
@@ -286,3 +338,4 @@ forward SV_VOID:OnPlayerVoiceUnmute(SV_UINT:playerid, bool:expired);
 forward SV_VOID:OnPlayerVoiceReady(SV_UINT:playerid);
 forward SV_VOID:OnPlayerVoiceStart(SV_UINT:playerid);
 forward SV_VOID:OnPlayerVoiceStop(SV_UINT:playerid);
+forward SV_VOID:OnPlayerVoiceEffectChange(SV_UINT:playerid, SV_UINT:oldeffect, SV_UINT:neweffect);

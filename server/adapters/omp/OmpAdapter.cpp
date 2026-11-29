@@ -282,6 +282,10 @@ void OmpAdapter::OnPlayerVoiceStop(uint16_t playerId) {
     PawnBindings::NotifyPlayerVoiceStop(playerId);
 }
 
+void OmpAdapter::OnVoiceEffectChange(uint16_t playerId, uint8_t oldEffect, uint8_t newEffect) {
+    PawnBindings::NotifyVoiceEffectChange(playerId, oldEffect, newEffect);
+}
+
 int OmpAdapter::GetConfigInt(const std::string& key, int defaultValue) const {
     if (core_) {
         if (int* val = core_->getConfig().getInt(key)) {

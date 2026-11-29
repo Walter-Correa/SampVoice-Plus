@@ -33,6 +33,13 @@ void PlayerVoiceSlot::Reset() {
     voiceLatencyMs.store(-1, std::memory_order_release);
     keyBits.fill(0);
     activeKeyCount.store(0, std::memory_order_release);
+    voiceFxAllowed.store(false, std::memory_order_release);
+    voiceFxMask.store(protocol::kVoiceEffectMaskAll, std::memory_order_release);
+    voiceFxCurrent.store(0, std::memory_order_release);
+    voiceFxRequested.store(0, std::memory_order_release);
+    voiceFxLocked.store(false, std::memory_order_release);
+    voiceFxFromServer.store(false, std::memory_order_release);
+    talkModes.store(protocol::kTalkModePress, std::memory_order_release);
 
     {
         std::unique_lock lock(dataMutex);
@@ -65,6 +72,7 @@ void PlayerVoiceSlot::ResetControlLimiter() noexcept {
     controlBuckets_[1] = {kMicroRateMaxBurst, {}};
     controlBuckets_[2] = {kPingRateMaxBurst, {}};
     controlBuckets_[3] = {kLatencyRateMaxBurst, {}};
+    controlBuckets_[4] = {kEffectRateMaxBurst, {}};
     lastControlDropLogTime = {};
     droppedControlPackets = 0;
     pressedKeyBits.fill(0);
@@ -73,6 +81,7 @@ void PlayerVoiceSlot::ResetControlLimiter() noexcept {
     droppedPingCount = 0;
     droppedMicroCount = 0;
     droppedLatencyCount = 0;
+    droppedEffectCount = 0;
 }
 
 bool PlayerVoiceSlot::TakePressedKey(uint8_t keyId) noexcept {
@@ -172,11 +181,12 @@ bool PlayerVoiceSlot::AcceptControlPacket(
         double rate;
         double burst;
     };
-    static constexpr std::array<BucketSpec, 4> kSpecs{{
+    static constexpr std::array<BucketSpec, kControlBucketCount> kSpecs{{
         {kKeyRateTokensPerSec,     kKeyRateMaxBurst},
         {kMicroRateTokensPerSec,   kMicroRateMaxBurst},
         {kPingRateTokensPerSec,    kPingRateMaxBurst},
-        {kLatencyRateTokensPerSec, kLatencyRateMaxBurst}
+        {kLatencyRateTokensPerSec, kLatencyRateMaxBurst},
+        {kEffectRateTokensPerSec,  kEffectRateMaxBurst}
     }};
 
     const auto idx = static_cast<std::size_t>(kind);
@@ -253,6 +263,10 @@ bool PlayerVoiceSlot::AcceptControlPacket(
         ++droppedLatencyCount;
         return false;
     }
+    if (kind == ControlBucketKind::VoiceEffect) {
+        ++droppedEffectCount;
+        return false;
+    }
 
     ++droppedControlPackets;
     if (isPress) {
@@ -280,11 +294,12 @@ bool PlayerVoiceSlot::ConsumeControlToken(ControlBucketKind kind,
         double rate;
         double burst;
     };
-    static constexpr std::array<BucketSpec, 4> kSpecs{{
+    static constexpr std::array<BucketSpec, kControlBucketCount> kSpecs{{
         {kKeyRateTokensPerSec,     kKeyRateMaxBurst},
         {kMicroRateTokensPerSec,   kMicroRateMaxBurst},
         {kPingRateTokensPerSec,    kPingRateMaxBurst},
-        {kLatencyRateTokensPerSec, kLatencyRateMaxBurst}
+        {kLatencyRateTokensPerSec, kLatencyRateMaxBurst},
+        {kEffectRateTokensPerSec,  kEffectRateMaxBurst}
     }};
 
     const auto idx = static_cast<std::size_t>(kind);
@@ -449,6 +464,7 @@ uint32_t PlayerStore::RegisterConnect(
     slot.listenerEnabled.store(true, std::memory_order_release);
     slot.udpIdentified.store(false, std::memory_order_release);
     slot.voiceReady.store(false, std::memory_order_release);
+    slot.talkModes.store(protocol::kTalkModePress, std::memory_order_release);
     slot.hasPlugin.store(version > 0, std::memory_order_release);
     slot.connected.store(true, std::memory_order_release);
 

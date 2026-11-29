@@ -315,6 +315,10 @@ void SampAdapter::OnPlayerVoiceStop(uint16_t playerId) {
     PawnBindings::NotifyPlayerVoiceStop(playerId);
 }
 
+void SampAdapter::OnVoiceEffectChange(uint16_t playerId, uint8_t oldEffect, uint8_t newEffect) {
+    PawnBindings::NotifyVoiceEffectChange(playerId, oldEffect, newEffect);
+}
+
 int SampAdapter::GetConfigInt(const std::string& key, int defaultValue) const {
     std::string val;
     if (cfgMap_.TryGet(key, val)) {

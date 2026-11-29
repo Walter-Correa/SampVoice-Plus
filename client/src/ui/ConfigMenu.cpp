@@ -494,8 +494,24 @@ BrandHeaderMetrics drawBrandHeader(ImDrawList* dl, ImVec2 origin, ImFont* titleF
     return {ImVec2(x - origin.x, brandH), dl ? titleBaseline : fallbackBaseline};
 }
 
+constexpr float kOverheadOpacityPreviewPx = 32.0f;
+
+// Moves the cursor so the next preview item (height boxH) is vertically centred on a control
+// row; minTopY keeps it from rising above the controls it belongs to.
+void beginRowAlignedPreview(float x, float rowCenterY, float boxH, float minTopY) noexcept {
+    ImGui::SetCursorScreenPos(ImVec2(x, (std::max)(minTopY, std::round(rowCenterY - boxH * 0.5f))));
+}
+
+// Resumes normal flow below both the controls and their row-aligned previews. The empty item
+// closes the row exactly like a SameLine row would (bottom + ItemSpacing.y) and keeps the
+// enclosing group from growing by the trailing spacing.
+void endRowAlignedPreviews(float leftX, float bottomY) noexcept {
+    ImGui::SetCursorScreenPos(ImVec2(leftX, bottomY));
+    ImGui::Dummy(ImVec2(0.0f, 0.0f));
+}
+
 void drawOverheadPreviewBox(ImTextureID speakerTex, int opacityPct, float uiAlpha, bool drawGfx) noexcept {
-    const float boxSize = 32.0f;
+    const float boxSize = kOverheadOpacityPreviewPx;
     ImGui::Dummy(ImVec2(boxSize, boxSize));
     if (!drawGfx) {
         return;
@@ -561,6 +577,13 @@ void placeRightOnSameLine(float spanWidth, float itemWidth) noexcept {
     ImGui::SameLine(0.0f, extraSpacing);
 }
 
+enum MenuResizeSide : int {
+    kResizeSideLeft   = 1 << 0,
+    kResizeSideRight  = 1 << 1,
+    kResizeSideTop    = 1 << 2,
+    kResizeSideBottom = 1 << 3,
+};
+
 struct MenuSizeConstraintData {
     float minW{0.0f};
     float wideW{0.0f};
@@ -568,6 +591,9 @@ struct MenuSizeConstraintData {
     float minWideH{0.0f};
     float maxW{0.0f};
     float maxH{0.0f};
+    float screenW{0.0f};
+    float screenH{0.0f};
+    int   resizeSides{0}; // MenuResizeSide bits of the edges the user is dragging right now
 };
 
 void menuSizeConstraintCallback(ImGuiSizeCallbackData* data) {
@@ -575,9 +601,62 @@ void menuSizeConstraintCallback(ImGuiSizeCallbackData* data) {
         return;
     }
     const auto* c = static_cast<const MenuSizeConstraintData*>(data->UserData);
-    data->DesiredSize.x = std::clamp(data->DesiredSize.x, c->minW, c->maxW);
+    // A dragged edge stops at the screen edge. Pushing the window back inside during a resize
+    // would move the opposite edge too, and the next frame's resize would then grow it again.
+    float maxW = c->maxW;
+    float maxH = c->maxH;
+    if (c->resizeSides & kResizeSideRight) {
+        maxW = (std::min)(maxW, c->screenW - data->Pos.x);
+    }
+    if (c->resizeSides & kResizeSideLeft) {
+        maxW = (std::min)(maxW, data->Pos.x + data->CurrentSize.x);
+    }
+    if (c->resizeSides & kResizeSideBottom) {
+        maxH = (std::min)(maxH, c->screenH - data->Pos.y);
+    }
+    if (c->resizeSides & kResizeSideTop) {
+        maxH = (std::min)(maxH, data->Pos.y + data->CurrentSize.y);
+    }
+    data->DesiredSize.x = std::clamp(data->DesiredSize.x, c->minW, (std::max)(c->minW, maxW));
     const float minH = (data->DesiredSize.x + 0.5f >= c->wideW) ? c->minWideH : c->minNarrowH;
-    data->DesiredSize.y = std::clamp(data->DesiredSize.y, minH, c->maxH);
+    data->DesiredSize.y = std::clamp(data->DesiredSize.y, minH, (std::max)(minH, maxH));
+}
+
+// Edges of the menu window the user is dragging (border or corner grip), as MenuResizeSide bits.
+int heldResizeSides(ImGuiWindow* win) noexcept {
+    if (!win) {
+        return 0;
+    }
+    switch (win->ResizeBorderHeld) {
+        case ImGuiDir_Left:  return kResizeSideLeft;
+        case ImGuiDir_Right: return kResizeSideRight;
+        case ImGuiDir_Up:    return kResizeSideTop;
+        case ImGuiDir_Down:  return kResizeSideBottom;
+        default: break;
+    }
+    const ImGuiID activeId = ImGui::GetActiveID();
+    if (activeId == 0) {
+        return 0;
+    }
+    // Same order as ImGui's resize grips: lower-right, lower-left, upper-left, upper-right.
+    constexpr int kCornerSides[4] = {
+        kResizeSideRight | kResizeSideBottom,
+        kResizeSideLeft | kResizeSideBottom,
+        kResizeSideLeft | kResizeSideTop,
+        kResizeSideRight | kResizeSideTop,
+    };
+    for (int corner = 0; corner < 4; ++corner) {
+        if (ImGui::GetWindowResizeCornerID(win, corner) == activeId) {
+            return kCornerSides[corner];
+        }
+    }
+    for (int border = 0; border < 4; ++border) {
+        if (ImGui::GetWindowResizeBorderID(win, static_cast<ImGuiDir>(border)) == activeId) {
+            constexpr int kBorderSides[4] = {kResizeSideLeft, kResizeSideRight, kResizeSideTop, kResizeSideBottom};
+            return kBorderSides[border];
+        }
+    }
+    return 0;
 }
 
 bool isActivelyResizingWindow(ImGuiWindow* win) noexcept {
@@ -604,6 +683,15 @@ bool isActivelyResizingWindow(ImGuiWindow* win) noexcept {
     return false;
 }
 
+/// Tooltip for long help texts, wrapped to a readable width.
+void setWrappedTooltip(const char* text) {
+    ImGui::BeginTooltip();
+    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
+    ImGui::TextUnformatted(text);
+    ImGui::PopTextWrapPos();
+    ImGui::EndTooltip();
+}
+
 } // namespace
 
 ConfigMenu& ConfigMenu::instance() noexcept {
@@ -621,6 +709,7 @@ void ConfigMenu::setOpen(bool open) noexcept {
         safetyBoostH_          = 0.0f;
         settledSameSizeFrames_ = 0;
         prevObservedWinSize_   = ImVec2(0.0f, 0.0f);
+        prevObservedWinPos_    = ImVec2(0.0f, 0.0f);
         pendingCondRemeasure_  = false;
         loggedOverflowWarn_    = {};
     }
@@ -842,22 +931,22 @@ void ConfigMenu::renderChromeHeader(const config::ClientConfig& cfg,
     const float groupTopY = ImGui::GetCursorScreenPos().y;
     const float textVertOffset = (std::max)(0.0f, brand.titleBaseline - bodyAscent - groupTopY);
 
+    // The voice protocol (v11 legacy / v12 Plus) is only logged: next to the SA-MP version it read
+    // like part of the SA-MP version.
     char actualVer[160]{};
     if (connected && voiceClient.rttMs() >= 0.0f) {
-        std::snprintf(actualVer, sizeof(actualVer), "%s: %s (%s)  |  %s: %.0f ms",
+        std::snprintf(actualVer, sizeof(actualVer), "%s: %s  |  %s: %.0f ms",
                       loc.tr(TextKey::StatusSampVersion),
                       samp.versionName(),
-                      voiceClient.isServerPlus() ? "v12" : "v11",
                       loc.tr(TextKey::StatusRttMs),
                       voiceClient.rttMs());
     } else {
-        std::snprintf(actualVer, sizeof(actualVer), "%s: %s (%s)",
+        std::snprintf(actualVer, sizeof(actualVer), "%s: %s",
                       loc.tr(TextKey::StatusSampVersion),
-                      samp.versionName(),
-                      voiceClient.isServerPlus() ? "v12" : "v11");
+                      samp.versionName());
     }
     char longestVer[160]{};
-    std::snprintf(longestVer, sizeof(longestVer), "%s: 0.3.7-R4-2 (v12)  |  %s: 999 ms",
+    std::snprintf(longestVer, sizeof(longestVer), "%s: 0.3.7-R4-2  |  %s: 999 ms",
                   loc.tr(TextKey::StatusSampVersion),
                   loc.tr(TextKey::StatusRttMs));
 
@@ -972,6 +1061,10 @@ void ConfigMenu::renderChromeFooter(config::ClientConfig& cfg,
         if (ImGui::Button(autoBtnTxt) && !layout.measuring()) {
             cfg.menuSizeManual = false;
             forceApplyAutoSize_ = true;
+            // Back to the measured size; a real overflow is re-detected by the safety net.
+            safetyBoostW_ = 0.0f;
+            safetyBoostH_ = 0.0f;
+            settledSameSizeFrames_ = 0;
             dirty = true;
             SVPLUS_LOG_INF_CAT("ui", "Clicked Auto size button -> resetting to automatic menu dimensions");
         }
@@ -1104,6 +1197,15 @@ void ConfigMenu::renderWithExtraTabs(config::ClientConfig& cfg,
         minConstraint = ImVec2(constraintData.minW, (std::min)(constraintData.minNarrowH, constraintData.minWideH));
         maxConstraint = maxAllowed;
     }
+
+    char titleBuf[256]{};
+    std::snprintf(titleBuf, sizeof(titleBuf), "%s###SvPlusConfig", loc.tr(TextKey::WindowTitle));
+    // Last frame's window (position already updated by an ongoing drag), used to keep it on screen.
+    ImGuiWindow* const existingWin = ImGui::FindWindowByName(titleBuf);
+    const int heldSides = applyingOpeningLayout_ ? 0 : heldResizeSides(existingWin);
+    constraintData.screenW     = dispW;
+    constraintData.screenH     = dispH;
+    constraintData.resizeSides = heldSides;
     ImGui::SetNextWindowSizeConstraints(minConstraint, maxConstraint, &menuSizeConstraintCallback, &constraintData);
 
     float desiredW = minExceedsScreen
@@ -1146,18 +1248,30 @@ void ConfigMenu::renderWithExtraTabs(config::ClientConfig& cfg,
             : (std::max)(0.0f, (dispH - desiredH) * 0.5f);
         ImGui::SetNextWindowPos(ImVec2(targetX, targetY), ImGuiCond_Always);
         expectedWindowPos_ = ImVec2(targetX, targetY);
-    } else if (programmaticSize) {
-        const float clampedX = std::clamp(expectedWindowPos_.x, 0.0f, (std::max)(0.0f, dispW - desiredW));
-        const float clampedY = std::clamp(expectedWindowPos_.y, 0.0f, (std::max)(0.0f, dispH - desiredH));
-        if (std::fabs(clampedX - expectedWindowPos_.x) > 0.5f ||
-            std::fabs(clampedY - expectedWindowPos_.y) > 0.5f) {
+    } else if (heldSides == 0) {
+        // Keep the window wholly on screen BEFORE Begin, so ImGui lays out the frame (clip rect,
+        // content region) at the final position. Moving it after Begin left the content region
+        // one frame behind, and the overflow safety net read that gap as missing width/height.
+        // Skipped while an edge is being dragged: the size callback stops that edge instead.
+        const ImVec2 curPos   = existingWin ? existingWin->Pos : expectedWindowPos_;
+        const ImVec2 nextSize = (programmaticSize || !existingWin) ? ImVec2(desiredW, desiredH) : existingWin->SizeFull;
+        const float clampedX = std::clamp(curPos.x, 0.0f, (std::max)(0.0f, dispW - nextSize.x));
+        const float clampedY = std::clamp(curPos.y, 0.0f, (std::max)(0.0f, dispH - nextSize.y));
+        if (std::fabs(clampedX - curPos.x) > 0.5f || std::fabs(clampedY - curPos.y) > 0.5f) {
             ImGui::SetNextWindowPos(ImVec2(clampedX, clampedY), ImGuiCond_Always);
-            expectedWindowPos_ = ImVec2(clampedX, clampedY);
-            if (cfg.menuX >= 0.0f || cfg.menuY >= 0.0f) {
-                cfg.menuX = std::clamp(clampedX / dispW, 0.0f, 1.0f);
-                cfg.menuY = std::clamp(clampedY / dispH, 0.0f, 1.0f);
-                dirty = true;
+            const bool userMovedIt =
+                std::fabs(curPos.x - expectedWindowPos_.x) > 1.5f ||
+                std::fabs(curPos.y - expectedWindowPos_.y) > 1.5f;
+            if (!userMovedIt) {
+                // Pushed by our own size change: keep a centred default centred.
+                expectedWindowPos_ = ImVec2(clampedX, clampedY);
+                if (cfg.menuX >= 0.0f || cfg.menuY >= 0.0f) {
+                    cfg.menuX = std::clamp(clampedX / dispW, 0.0f, 1.0f);
+                    cfg.menuY = std::clamp(clampedY / dispH, 0.0f, 1.0f);
+                    dirty = true;
+                }
             }
+            // A user drag is saved after Begin, where the position differs from expectedWindowPos_.
         }
     }
 
@@ -1167,8 +1281,6 @@ void ConfigMenu::renderWithExtraTabs(config::ClientConfig& cfg,
     safetyNetForceSize_    = false;
 
     bool keepOpen = open_;
-    char titleBuf[256]{};
-    std::snprintf(titleBuf, sizeof(titleBuf), "%s###SvPlusConfig", loc.tr(TextKey::WindowTitle));
 
     const ImGuiWindowFlags winFlags =
         ImGuiWindowFlags_NoCollapse |
@@ -1210,19 +1322,8 @@ void ConfigMenu::renderWithExtraTabs(config::ClientConfig& cfg,
                 lastAppliedCodeSize_ = winSize;
                 dirty = true;
             }
-
-            // Ensure window stays wholly inside screen after any size increase (manual or auto)
-            const float fixX = std::clamp(winPos.x, 0.0f, (std::max)(0.0f, dispW - winSize.x));
-            const float fixY = std::clamp(winPos.y, 0.0f, (std::max)(0.0f, dispH - winSize.y));
-            if (std::fabs(fixX - winPos.x) > 0.5f || std::fabs(fixY - winPos.y) > 0.5f) {
-                ImGui::SetWindowPos(ImVec2(fixX, fixY), ImGuiCond_Always);
-                expectedWindowPos_ = ImVec2(fixX, fixY);
-                if (cfg.menuX >= 0.0f || cfg.menuY >= 0.0f) {
-                    cfg.menuX = std::clamp(fixX / dispW, 0.0f, 1.0f);
-                    cfg.menuY = std::clamp(fixY / dispH, 0.0f, 1.0f);
-                    dirty = true;
-                }
-            }
+            // Staying on screen is handled before Begin (next frame for a size change made by
+            // this frame), never with SetWindowPos here: see the comment above Begin.
         }
 
         MenuLayout normalLayout(MeasureMode::Normal);
@@ -1299,12 +1400,18 @@ void ConfigMenu::renderWithExtraTabs(config::ClientConfig& cfg,
             std::fabs(winSize.x - prevObservedWinSize_.x) > 0.5f ||
             std::fabs(winSize.y - prevObservedWinSize_.y) > 0.5f;
         prevObservedWinSize_ = winSize;
+        // The overflow safety net only judges a window that is standing still: a moving
+        // window is never the reason content does not fit.
+        const bool posChangedFromPrev =
+            std::fabs(winPos.x - prevObservedWinPos_.x) > 0.5f ||
+            std::fabs(winPos.y - prevObservedWinPos_.y) > 0.5f;
+        prevObservedWinPos_ = winPos;
 
         const bool langSwitchedMidFrame = (loc.activeLanguage() != lastMeasuredLang_);
         if (wasOpening || programmaticSize || langChanged || langSwitchedMidFrame ||
             extraChanged || extraRightChanged ||
             condRemeasure || switchedTabThisFrame || condChangedThisFrame ||
-            activelyResizing || sizeChangedFromPrev) {
+            activelyResizing || sizeChangedFromPrev || posChangedFromPrev) {
             settledSameSizeFrames_ = 0;
         } else {
             ++settledSameSizeFrames_;
@@ -1465,6 +1572,7 @@ void ConfigMenu::renderGeneralTab(config::ClientConfig& cfg,
         }
         ImGui::BeginDisabled(!cfg.showMicroIcon);
         ImGui::TextUnformatted(loc.tr(TextKey::MicroIconScale));
+        const float microScaleRowCenterY = ImGui::GetCursorScreenPos().y + ImGui::GetFrameHeight() * 0.5f;
         if (sliderFloatWithArrows("##MicroIconScaleSlider", cfg.microIconScale,
                                   config::kMinMicroIconScale, config::kMaxMicroIconScale,
                                   0.01f, "%.2fx",
@@ -1489,15 +1597,21 @@ void ConfigMenu::renderGeneralTab(config::ClientConfig& cfg,
             SVPLUS_LOG_INF_CAT("ui", "Clicked Reset MicroIconPosition");
         }
         ImGui::EndGroup();
-        ImGui::SameLine(0.0f, 12.0f);
-        ImGui::BeginDisabled(!cfg.showMicroIcon);
-        drawRealSizeIconPreview(
-            reinterpret_cast<ImTextureID>(textures.microActive),
-            42.0f * std::clamp(cfg.microIconScale, config::kMinMicroIconScale, config::kMaxMicroIconScale),
-            kMicroPreviewMaxPx,
-            uiAlpha,
-            !layout.measuring());
-        ImGui::EndDisabled();
+        {
+            const ImVec2 ctrlMin = ImGui::GetItemRectMin();
+            const ImVec2 ctrlMax = ImGui::GetItemRectMax();
+            const float previewX = ctrlMax.x + 12.0f;
+            ImGui::BeginDisabled(!cfg.showMicroIcon);
+            beginRowAlignedPreview(previewX, microScaleRowCenterY, kMicroPreviewMaxPx, ctrlMin.y);
+            drawRealSizeIconPreview(
+                reinterpret_cast<ImTextureID>(textures.microActive),
+                42.0f * std::clamp(cfg.microIconScale, config::kMinMicroIconScale, config::kMaxMicroIconScale),
+                kMicroPreviewMaxPx,
+                uiAlpha,
+                !layout.measuring());
+            ImGui::EndDisabled();
+            endRowAlignedPreviews(ctrlMin.x, (std::max)(ctrlMax.y, ImGui::GetItemRectMax().y));
+        }
 
         sepY2 = layout.columnSeparator();
 
@@ -1510,6 +1624,7 @@ void ConfigMenu::renderGeneralTab(config::ClientConfig& cfg,
         ImGui::BeginDisabled(!cfg.showOverheadIcons);
 
         ImGui::TextUnformatted(loc.tr(TextKey::OverheadIconBgOpacity));
+        const float overheadOpacityRowCenterY = ImGui::GetCursorScreenPos().y + ImGui::GetFrameHeight() * 0.5f;
         int opacityVal = std::clamp(cfg.overheadIconBgOpacity, 0, 100);
         if (sliderIntWithArrows("##OverheadOpacitySlider", opacityVal, 0, 100, 1, "%d%%",
                                 layout.flexWidth(150.0f, 175.0f, overheadSliderReserve)) && !layout.measuring()) {
@@ -1528,6 +1643,7 @@ void ConfigMenu::renderGeneralTab(config::ClientConfig& cfg,
         }
 
         ImGui::TextUnformatted(loc.tr(TextKey::SpeakerIconScale));
+        const float overheadScaleRowCenterY = ImGui::GetCursorScreenPos().y + ImGui::GetFrameHeight() * 0.5f;
         if (sliderFloatWithArrows("##SpeakerIconScaleSlider", cfg.speakerIconScale,
                                   config::kMinSpeakerIconScale, config::kMaxSpeakerIconScale,
                                   0.01f, "%.2fx",
@@ -1563,22 +1679,33 @@ void ConfigMenu::renderGeneralTab(config::ClientConfig& cfg,
 
         ImGui::EndDisabled();
         ImGui::EndGroup();
-        ImGui::SameLine(0.0f, 12.0f);
-        ImGui::BeginGroup();
-        ImGui::BeginDisabled(!cfg.showOverheadIcons);
-        drawOverheadPreviewBox(
-            reinterpret_cast<ImTextureID>(textures.speaker),
-            cfg.overheadIconBgOpacity,
-            uiAlpha,
-            !layout.measuring());
-        drawRealSizeIconPreview(
-            reinterpret_cast<ImTextureID>(textures.speaker),
-            28.0f * std::clamp(cfg.speakerIconScale, config::kMinSpeakerIconScale, config::kMaxSpeakerIconScale),
-            kOverheadPreviewMaxPx,
-            uiAlpha,
-            !layout.measuring());
-        ImGui::EndDisabled();
-        ImGui::EndGroup();
+        {
+            // Both previews share one centre column; each lines up with the slider it previews.
+            const ImVec2 ctrlMin = ImGui::GetItemRectMin();
+            const ImVec2 ctrlMax = ImGui::GetItemRectMax();
+            const float columnX = ctrlMax.x + 12.0f;
+            const float columnW = (std::max)(kOverheadPreviewMaxPx, kOverheadOpacityPreviewPx);
+            ImGui::BeginDisabled(!cfg.showOverheadIcons);
+            beginRowAlignedPreview(columnX + (columnW - kOverheadOpacityPreviewPx) * 0.5f,
+                                   overheadOpacityRowCenterY, kOverheadOpacityPreviewPx, ctrlMin.y);
+            drawOverheadPreviewBox(
+                reinterpret_cast<ImTextureID>(textures.speaker),
+                cfg.overheadIconBgOpacity,
+                uiAlpha,
+                !layout.measuring());
+            const float opacityPreviewBottom = ImGui::GetItemRectMax().y;
+            beginRowAlignedPreview(columnX + (columnW - kOverheadPreviewMaxPx) * 0.5f,
+                                   overheadScaleRowCenterY, kOverheadPreviewMaxPx,
+                                   opacityPreviewBottom + ImGui::GetStyle().ItemSpacing.y);
+            drawRealSizeIconPreview(
+                reinterpret_cast<ImTextureID>(textures.speaker),
+                28.0f * std::clamp(cfg.speakerIconScale, config::kMinSpeakerIconScale, config::kMaxSpeakerIconScale),
+                kOverheadPreviewMaxPx,
+                uiAlpha,
+                !layout.measuring());
+            ImGui::EndDisabled();
+            endRowAlignedPreviews(ctrlMin.x, (std::max)(ctrlMax.y, ImGui::GetItemRectMax().y));
+        }
     }
     ImGui::EndGroup();
     const ImVec2 leftSize = ImGui::GetItemRectSize();
@@ -1658,6 +1785,7 @@ void ConfigMenu::renderGeneralTab(config::ClientConfig& cfg,
         ImGui::Spacing();
         ImGui::BeginGroup();
         ImGui::TextUnformatted(loc.tr(TextKey::SpeakerListScale));
+        const float listScaleRowCenterY = ImGui::GetCursorScreenPos().y + ImGui::GetFrameHeight() * 0.5f;
         if (sliderFloatWithArrows("##ListScaleSlider", cfg.speakerListScale,
                                   config::kMinSpeakerListScale, config::kMaxSpeakerListScale,
                                   0.01f, "%.2fx",
@@ -1674,9 +1802,12 @@ void ConfigMenu::renderGeneralTab(config::ClientConfig& cfg,
         }
         ImGui::EndGroup();
 
-        // Fixed max-scale reservation box so dragging SpeakerListScale never shifts layout
-        ImGui::SameLine(0.0f, 12.0f);
+        // Fixed max-scale reservation box so dragging SpeakerListScale never shifts layout;
+        // its centre lines up with the scale slider row.
         {
+            const ImVec2 ctrlMin = ImGui::GetItemRectMin();
+            const ImVec2 ctrlMax = ImGui::GetItemRectMax();
+            beginRowAlignedPreview(ctrlMax.x + 12.0f, listScaleRowCenterY, maxBoxH, ctrlMin.y);
             ImGui::Dummy(ImVec2(maxBoxW, maxBoxH));
 
             if (!layout.measuring()) {
@@ -1693,8 +1824,9 @@ void ConfigMenu::renderGeneralTab(config::ClientConfig& cfg,
                 const float rowW = iconSz + 6.0f + txtSz.x + 12.0f;
                 const float rowH = (std::max)(iconSz, txtSz.y) + 8.0f;
 
-                const ImVec2 pMin(boxCenter.x - rowW * 0.5f, boxCenter.y - rowH * 0.5f);
-                const ImVec2 pMax(boxCenter.x + rowW * 0.5f, boxCenter.y + rowH * 0.5f);
+                // Left-aligned like the real list, so it grows away from the Reset button.
+                const ImVec2 pMin(bMin.x, boxCenter.y - rowH * 0.5f);
+                const ImVec2 pMax(bMin.x + rowW, boxCenter.y + rowH * 0.5f);
 
                 ImDrawList* dl = ImGui::GetWindowDrawList();
                 const int bgA = cfg.speakerListBg
@@ -1727,6 +1859,9 @@ void ConfigMenu::renderGeneralTab(config::ClientConfig& cfg,
                 }
                 dl->AddText(listFnt, fontSz, ImVec2(tx, ty), IM_COL32(255, 255, 255, fgA), sampleListName);
             }
+            // At the largest scales the preview overhangs the slider row by a few pixels; that fits
+            // inside the Spacing() + ItemSpacing below, so the rows keep their usual rhythm.
+            endRowAlignedPreviews(ctrlMin.x, ctrlMax.y);
         }
 
         ImGui::Spacing();
@@ -1854,6 +1989,24 @@ void ConfigMenu::renderAudioTab(config::ClientConfig& cfg,
     if (ImGui::Checkbox(loc.tr(TextKey::SoundFilter), &cfg.soundFilter) && !layout.measuring()) {
         dirty = true;
     }
+    if (ImGui::Checkbox(loc.tr(TextKey::SoundNoiseSuppress), &cfg.soundNoiseSuppress) && !layout.measuring()) {
+        dirty = true;
+    }
+    if (!layout.measuring() && ImGui::IsItemHovered()) {
+        setWrappedTooltip(loc.tr(TextKey::SoundNoiseSuppressTip));
+    }
+    if (ImGui::Checkbox(loc.tr(TextKey::SoundLoudGuard), &cfg.soundLoudGuard) && !layout.measuring()) {
+        dirty = true;
+    }
+    if (!layout.measuring() && ImGui::IsItemHovered()) {
+        setWrappedTooltip(loc.tr(TextKey::SoundLoudGuardTip));
+    }
+    if (ImGui::Checkbox(loc.tr(TextKey::SoundRealistic3d), &cfg.soundRealistic3d) && !layout.measuring()) {
+        dirty = true;
+    }
+    if (!layout.measuring() && ImGui::IsItemHovered()) {
+        setWrappedTooltip(loc.tr(TextKey::SoundRealistic3dTip));
+    }
 
     ImGui::Spacing();
     ImGui::Separator();
@@ -1916,25 +2069,36 @@ void ConfigMenu::renderMicrophoneTab(config::ClientConfig& cfg,
                                      MenuLayout& layout,
                                      bool& dirty) {
     const auto& voiceClient = net::VoiceClient::instance();
-    const bool toggleAllowed = !voiceClient.isVoiceConnected() || !voiceClient.isServerPlus() || voiceClient.isAllowToggleMode();
-    renderMicrophoneTabWithLayout(cfg, loc, toggleAllowed, layout, dirty);
+    // Offline every mode can be picked (it is a saved preference). Connected, the server decides per
+    // player: legacy servers cannot block toggle, and only 1.6.0+ servers can allow voice detection.
+    const bool connected     = voiceClient.isVoiceConnected();
+    const bool toggleAllowed = !connected || !voiceClient.isServerPlus() || voiceClient.isAllowToggleMode();
+    const bool voiceAllowed  = !connected || voiceClient.isAllowVoiceDetection();
+    renderMicrophoneTabWithLayout(cfg, loc, toggleAllowed, voiceAllowed, layout, dirty);
 }
 
 void ConfigMenu::renderMicrophoneTabWithState(config::ClientConfig& cfg,
                                               Localization& loc,
                                               bool toggleAllowed,
+                                              bool voiceAllowed,
                                               bool& dirty) {
     MenuLayout normalLayout(MeasureMode::Normal);
-    renderMicrophoneTabWithLayout(cfg, loc, toggleAllowed, normalLayout, dirty);
+    renderMicrophoneTabWithLayout(cfg, loc, toggleAllowed, voiceAllowed, normalLayout, dirty);
 }
 
 void ConfigMenu::renderMicrophoneTabWithLayout(config::ClientConfig& cfg,
                                                Localization& loc,
                                                bool toggleAllowed,
+                                               bool voiceAllowed,
                                                MenuLayout& layout,
                                                bool& dirty) {
     ImGui::Spacing();
     auto& capture = audio::CaptureEngine::instance();
+
+    // The settings rows form a group; "Voice keys on this server" uses the free space to their right.
+    const ImVec2 settingsStart = ImGui::GetCursorScreenPos();
+    const float  settingsRight = settingsStart.x + ImGui::GetContentRegionAvail().x;
+    ImGui::BeginGroup();
 
     if (ImGui::Checkbox(loc.tr(TextKey::MicroEnable), &cfg.microEnable) && !layout.measuring()) {
         dirty = true;
@@ -1948,15 +2112,30 @@ void ConfigMenu::renderMicrophoneTabWithLayout(config::ClientConfig& cfg,
         return layout.flexWidth(140.0f, 300.0f, lblW + extraRightW);
     };
 
-    const char* talkModeLabels[2] = {
+    // Toggle and voice detection each need the server's permission for this player; a mode it does
+    // not allow shows push-to-talk here without overwriting the saved choice (other servers may allow it).
+    const char* talkModeLabels[3] = {
         loc.tr(TextKey::TalkModePush),
-        loc.tr(TextKey::TalkModeToggle)
+        loc.tr(TextKey::TalkModeToggle),
+        loc.tr(TextKey::TalkModeVoice)
     };
-    const int effectiveModeIdx = (toggleAllowed && cfg.talkMode == config::TalkMode::Toggle) ? 1 : 0;
+    const bool modeAllowed[3] = {true, toggleAllowed, voiceAllowed};
+    int effectiveModeIdx = 0;
+    if (toggleAllowed && cfg.talkMode == config::TalkMode::Toggle) {
+        effectiveModeIdx = 1;
+    } else if (voiceAllowed && cfg.talkMode == config::TalkMode::VoiceActivation) {
+        effectiveModeIdx = 2;
+    }
+    const bool savedModeAllowed =
+        cfg.talkMode == config::TalkMode::PushToTalk || effectiveModeIdx != 0;
     ImGui::SetNextItemWidth(fitRowItemWidth(loc.tr(TextKey::TalkModeLabel), 0.0f));
-    if (ImGui::BeginCombo(loc.tr(TextKey::TalkModeLabel), talkModeLabels[effectiveModeIdx]) && !layout.measuring()) {
+    if (ImGui::BeginCombo(loc.tr(TextKey::TalkModeLabel),
+                          layout.longestText(talkModeLabels[effectiveModeIdx],
+                                             {talkModeLabels[0], talkModeLabels[1], talkModeLabels[2]})) &&
+        !layout.measuring()) {
         const bool pttSelected = (effectiveModeIdx == 0);
-        if (ImGui::Selectable(talkModeLabels[0], pttSelected) && toggleAllowed) {
+        if (ImGui::Selectable(talkModeLabels[0], pttSelected) && savedModeAllowed &&
+            cfg.talkMode != config::TalkMode::PushToTalk) {
             cfg.talkMode = config::TalkMode::PushToTalk;
             dirty = true;
         }
@@ -1964,23 +2143,96 @@ void ConfigMenu::renderMicrophoneTabWithLayout(config::ClientConfig& cfg,
             ImGui::SetItemDefaultFocus();
         }
 
-        const bool toggleSelected = (effectiveModeIdx == 1);
-        ImGui::BeginDisabled(!toggleAllowed);
-        if (ImGui::Selectable(talkModeLabels[1], toggleSelected) && toggleAllowed) {
-            cfg.talkMode = config::TalkMode::Toggle;
-            dirty = true;
-        }
-        if (toggleSelected) {
-            ImGui::SetItemDefaultFocus();
-        }
-        ImGui::EndDisabled();
-        if (!toggleAllowed && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("%s", loc.tr(TextKey::TalkModeDisabledByServerTip));
+        constexpr config::TalkMode kOtherModes[2] = {config::TalkMode::Toggle, config::TalkMode::VoiceActivation};
+        for (int m = 0; m < 2; ++m) {
+            const int idx = m + 1;
+            const bool selected = (effectiveModeIdx == idx);
+            ImGui::BeginDisabled(!modeAllowed[idx]);
+            if (ImGui::Selectable(talkModeLabels[idx], selected) && modeAllowed[idx]) {
+                cfg.talkMode = kOtherModes[m];
+                dirty = true;
+            }
+            if (selected) {
+                ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndDisabled();
+            if (!modeAllowed[idx] && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                ImGui::SetTooltip("%s", loc.tr(TextKey::TalkModeDisabledByServerTip));
+            } else if (idx == 2 && ImGui::IsItemHovered()) {
+                setWrappedTooltip(loc.tr(TextKey::VoiceActivationHint));
+            }
         }
         ImGui::EndCombo();
     }
-    if (!layout.measuring() && !toggleAllowed && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    if (!layout.measuring() && !savedModeAllowed && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip("%s", loc.tr(TextKey::TalkModeDisabledByServerTip));
+    }
+
+    if (layout.visible(effectiveModeIdx == 2)) {
+        ImGui::Indent(12.0f);
+        const char* sensLbl = loc.tr(TextKey::VoiceActivationSensitivity);
+        if (sliderIntWithArrows("##VoiceActivationSensitivity", cfg.voiceActivationSensitivity, 0, 100, 1, "%d",
+                                fitRowItemWidth(sensLbl, 0.0f), sensLbl) &&
+            !layout.measuring()) {
+            dirty = true;
+        }
+
+        std::uint64_t keysGen = 0;
+        const std::vector<std::uint8_t> keys =
+            layout.measuring() ? std::vector<std::uint8_t>{} : capture.registeredKeysSnapshot(&keysGen);
+        const std::uint8_t keyInUse = layout.measuring() ? std::uint8_t{0} : capture.voiceActivationKeyInUse();
+        const std::string inUseName = (keyInUse != 0u) ? config::formatVirtualKeyName(keyInUse) : std::string("-");
+        char autoBuf[96]{};
+        std::snprintf(autoBuf, sizeof(autoBuf), loc.tr(TextKey::VoiceActivationKeyAutoFmt), inUseName.c_str());
+        char autoSample[96]{};
+        std::snprintf(autoSample, sizeof(autoSample), loc.tr(TextKey::VoiceActivationKeyAutoFmt), "PageDown");
+        const bool chosenRegistered =
+            cfg.voiceActivationKey != 0u &&
+            std::find(keys.begin(), keys.end(), cfg.voiceActivationKey) != keys.end();
+        const std::string chosenName = chosenRegistered ? config::formatVirtualKeyName(cfg.voiceActivationKey)
+                                                        : std::string(autoBuf);
+        const char* keyLbl = loc.tr(TextKey::VoiceActivationKeyLabel);
+        ImGui::SetNextItemWidth(fitRowItemWidth(keyLbl, 0.0f));
+        if (ImGui::BeginCombo(keyLbl, layout.longestText(chosenName.c_str(), {autoSample})) && !layout.measuring()) {
+            if (ImGui::Selectable(autoBuf, !chosenRegistered) && cfg.voiceActivationKey != 0u) {
+                cfg.voiceActivationKey = 0u;
+                dirty = true;
+            }
+            for (const std::uint8_t vk : keys) {
+                if (static_cast<std::uint32_t>(vk) == cfg.menuHotkey) {
+                    continue;
+                }
+                const std::string name = config::formatVirtualKeyName(vk);
+                const bool selected = chosenRegistered && vk == cfg.voiceActivationKey;
+                if (ImGui::Selectable((name + "##VadKey" + std::to_string(vk)).c_str(), selected) &&
+                    cfg.voiceActivationKey != vk) {
+                    cfg.voiceActivationKey = vk;
+                    dirty = true;
+                }
+                if (selected) {
+                    ImGui::SetItemDefaultFocus();
+                }
+            }
+            ImGui::EndCombo();
+        }
+
+        const bool noKeys = !layout.measuring() && keyInUse == 0u;
+        const bool detected = !layout.measuring() && capture.voiceDetected() && capture.isTransmitting();
+        const char* vadStatus = noKeys
+            ? loc.tr(TextKey::VoiceActivationNoKeys)
+            : (detected ? loc.tr(TextKey::VoiceActivationDetected) : loc.tr(TextKey::VoiceActivationWaiting));
+        const char* vadStatusForSize = layout.longestText(
+            vadStatus,
+            {loc.tr(TextKey::VoiceActivationNoKeys), loc.tr(TextKey::VoiceActivationDetected),
+             loc.tr(TextKey::VoiceActivationWaiting)});
+        const ImVec4 vadCol = noKeys ? ImVec4(0.95f, 0.70f, 0.30f, 1.0f)
+                                     : (detected ? ImVec4(0.40f, 0.85f, 0.45f, 1.0f)
+                                                 : ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+        // Status beside the key list (one row less, so the tab still fits a 768 px high screen).
+        ImGui::PushStyleColor(ImGuiCol_Text, vadCol);
+        layout.sameLineWrappedText(layout.measuring() ? vadStatusForSize : vadStatus, 140.0f, false);
+        ImGui::PopStyleColor();
+        ImGui::Unindent(12.0f);
     }
 
     if (!layout.measuring()) {
@@ -2055,6 +2307,108 @@ void ConfigMenu::renderMicrophoneTabWithLayout(config::ClientConfig& cfg,
     if (ImGui::Checkbox(loc.tr(TextKey::MicroNoiseSuppress), &cfg.microNoiseSuppress) && !layout.measuring()) {
         dirty = true;
     }
+    if (ImGui::Checkbox(loc.tr(TextKey::MicroBeep), &cfg.microBeep) && !layout.measuring()) {
+        dirty = true;
+    }
+    if (!layout.measuring() && ImGui::IsItemHovered()) {
+        setWrappedTooltip(loc.tr(TextKey::MicroBeepTip));
+    }
+    ImGui::EndGroup();
+
+    // Voice keys the server gave this player, with the channels each one opened in this session. Drawn
+    // in the space right of the group; the preferred width reserves that space (so the box shows in
+    // every language on a wide enough screen), the minimum width does not (hidden on narrow windows).
+    constexpr float kKeyBoxGap  = 28.0f;
+    constexpr float kKeyBoxMinW = 300.0f;
+    constexpr float kKeyBoxMaxW = 460.0f;
+    if (layout.mode() == MeasureMode::MeasurePreferred) {
+        ImGui::SameLine(0.0f, 0.0f);
+        ImGui::Dummy(ImVec2(kKeyBoxGap + kKeyBoxMinW, 1.0f));
+    }
+    if (!layout.measuring()) {
+        const ImVec2 settingsMax = ImGui::GetItemRectMax();
+        const ImVec2 afterSettings = ImGui::GetCursorScreenPos();
+        const float freeW = settingsRight - settingsMax.x - kKeyBoxGap;
+        const float boxH  = settingsMax.y - settingsStart.y;
+        if (freeW >= kKeyBoxMinW && boxH > ImGui::GetFrameHeight() * 3.0f) {
+            const float boxW = (std::min)(freeW, kKeyBoxMaxW);
+            ImGui::SetCursorScreenPos(ImVec2(settingsRight - boxW, settingsStart.y));
+            if (layout.beginListChild("##VoiceKeysBox", boxW, boxH, true)) {
+                ImGui::TextUnformatted(loc.tr(TextKey::VoiceKeysTitle));
+                if (ImGui::IsItemHovered()) {
+                    setWrappedTooltip(loc.tr(TextKey::VoiceKeysTip));
+                }
+                ImGui::Separator();
+                const std::vector<std::uint8_t> keys = capture.registeredKeysSnapshot();
+                const std::vector<net::KeyStreamInfo> learned = net::VoiceClient::instance().keyStreamsSnapshot();
+                const std::uint8_t voiceKey =
+                    (voiceAllowed && cfg.talkMode == config::TalkMode::VoiceActivation)
+                        ? capture.voiceActivationKeyInUse()
+                        : std::uint8_t{0};
+                float keyColW = ImGui::CalcTextSize("PageDown").x;
+                for (const std::uint8_t vk : keys) {
+                    keyColW = (std::max)(keyColW, ImGui::CalcTextSize(config::formatVirtualKeyName(vk).c_str()).x);
+                }
+                keyColW += style.ItemSpacing.x * 2.0f;
+                bool anyKey = false;
+                for (const std::uint8_t vk : keys) {
+                    if (static_cast<std::uint32_t>(vk) == cfg.menuHotkey) {
+                        continue;
+                    }
+                    anyKey = true;
+                    ImGui::PushID(static_cast<int>(vk));
+                    const std::string keyName = config::formatVirtualKeyName(vk);
+                    const float rowX = ImGui::GetCursorPosX();
+                    const auto it = std::find_if(learned.begin(), learned.end(),
+                                                 [vk](const net::KeyStreamInfo& k) { return k.vk == vk; });
+                    const auto voiceTag = [&]() {
+                        if (vk == voiceKey) {
+                            ImGui::SameLine(0.0f, 8.0f);
+                            ImGui::TextColored(ImVec4(0.40f, 0.85f, 0.45f, 1.0f), "%s", loc.tr(TextKey::VoiceKeysVoiceTag));
+                        }
+                    };
+                    if (it == learned.end() || it->state == net::KeyStreamInfo::State::Unknown ||
+                        it->state == net::KeyStreamInfo::State::NoStream || it->streams.empty()) {
+                        ImGui::TextUnformatted(keyName.c_str());
+                        ImGui::SameLine(rowX + keyColW);
+                        const bool unused = it == learned.end() || it->state == net::KeyStreamInfo::State::Unknown;
+                        ImGui::TextDisabled("%s", loc.tr(unused ? TextKey::VoiceKeysUnused : TextKey::VoiceKeysNoStream));
+                        voiceTag();
+                    } else {
+                        // One row per channel with the key on every row, so no channel ever shows
+                        // without the key that opens it.
+                        for (std::size_t s = 0; s < it->streams.size(); ++s) {
+                            const auto& tag = it->streams[s];
+                            ImGui::SetCursorPosX(rowX);
+                            ImGui::TextUnformatted(keyName.c_str());
+                            ImGui::SameLine(rowX + keyColW);
+                            const std::uint32_t c = tag.color;
+                            const ImVec4 col = (c & 0x00FFFFFFu) != 0u
+                                ? ImVec4(static_cast<float>((c >> 16u) & 0xFFu) / 255.0f,
+                                         static_cast<float>((c >> 8u) & 0xFFu) / 255.0f,
+                                         static_cast<float>(c & 0xFFu) / 255.0f, 1.0f)
+                                : ImGui::GetStyle().Colors[ImGuiCol_Text];
+                            ImGui::TextColored(col, "%s", tag.name.empty() ? "-" : tag.name.c_str());
+                            ImGui::SameLine(0.0f, 6.0f);
+                            ImGui::TextDisabled("(%s)", loc.tr(tag.kind != 0u ? TextKey::StreamKindLocal
+                                                                              : TextKey::StreamKindGlobal));
+                            if (s == 0) {
+                                voiceTag();
+                            }
+                        }
+                    }
+                    ImGui::PopID();
+                }
+                if (!anyKey) {
+                    ImGui::PushTextWrapPos(0.0f);
+                    ImGui::TextDisabled("%s", loc.tr(TextKey::VoiceKeysEmpty));
+                    ImGui::PopTextWrapPos();
+                }
+            }
+            layout.endListChild();
+            ImGui::SetCursorScreenPos(afterSettings);
+        }
+    }
 
     ImGui::Spacing();
     ImGui::Text("%s:", loc.tr(TextKey::MicroTestLevel));
@@ -2089,6 +2443,81 @@ void ConfigMenu::renderMicrophoneTabWithLayout(config::ClientConfig& cfg,
     }
 
     layout.sameLineWrappedText(loc.tr(TextKey::MicroListenEchoTip), 160.0f, true);
+
+    // Player voice effects (server-granted) and the listener-side opt-out
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    auto voiceFxName = [&loc](std::uint8_t id) -> const char* {
+        if (id >= protocol::kVoiceEffectCount) {
+            return "?";
+        }
+        return loc.tr(static_cast<TextKey>(static_cast<std::size_t>(TextKey::VoiceEffectNone) + id));
+    };
+
+    // The choice lasts for this session only (never saved) and the server resets it to None when it
+    // blocks that effect or all effects, so the list always shows the server-confirmed choice.
+    net::VoiceClient::VoiceEffectState fxState{};
+    std::uint8_t chosenFx = 0u;
+    bool         sampConnected = false;
+    if (!layout.measuring()) {
+        fxState       = net::VoiceClient::instance().voiceEffectState();
+        chosenFx      = net::VoiceClient::instance().desiredVoiceEffect();
+        sampConnected = samp::SampBridge::instance().isConnected();
+    }
+    const bool         canChoose = fxState.supported && fxState.allowed && !fxState.locked && sampConnected;
+    const std::uint8_t shownFx   = fxState.locked ? fxState.current : chosenFx;
+
+    ImGui::SetNextItemWidth(fitRowItemWidth(loc.tr(TextKey::VoiceEffectLabel), 0.0f));
+    ImGui::BeginDisabled(!canChoose);
+    if (ImGui::BeginCombo(loc.tr(TextKey::VoiceEffectLabel), voiceFxName(shownFx)) && !layout.measuring()) {
+        for (std::uint8_t id = 0; id < protocol::kVoiceEffectCount; ++id) {
+            const bool unlocked = protocol::IsVoiceEffectInMask(id, fxState.allowedMask);
+            const bool selected = (id == shownFx);
+            ImGui::BeginDisabled(!unlocked);
+            if (ImGui::Selectable(voiceFxName(id), selected) && unlocked && canChoose) {
+                net::VoiceClient::instance().setDesiredVoiceEffect(id);
+            }
+            if (selected) {
+                ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndDisabled();
+            if (!unlocked && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                ImGui::SetTooltip("%s", loc.tr(TextKey::VoiceEffectNotUnlockedTip));
+            }
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::EndDisabled();
+
+    char lockedBuf[256]{};
+    std::snprintf(lockedBuf, sizeof(lockedBuf), loc.tr(TextKey::VoiceEffectLockedFmt), voiceFxName(fxState.current));
+    char hintBuf[256]{};
+    std::snprintf(hintBuf, sizeof(hintBuf), loc.tr(TextKey::VoiceEffectTestHintFmt), loc.tr(TextKey::MicroListenStart));
+    const char* fxStatus = hintBuf;
+    if (!fxState.supported) {
+        fxStatus = loc.tr(TextKey::VoiceEffectUnsupported);
+    } else if (fxState.locked) {
+        fxStatus = lockedBuf;
+    } else if (!fxState.allowed) {
+        fxStatus = loc.tr(TextKey::VoiceEffectNoPermission);
+    }
+    const char* fxStatusForSize = layout.longestText(
+        fxStatus,
+        {loc.tr(TextKey::VoiceEffectUnsupported), lockedBuf, loc.tr(TextKey::VoiceEffectNoPermission),
+         loc.tr(TextKey::VoiceEffectNotUnlockedTip), hintBuf});
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+    layout.wrappedText(fxStatusForSize, 160.0f, 420.0f);
+    ImGui::PopStyleColor();
+
+    if (ImGui::Checkbox(loc.tr(TextKey::VoiceEffectsDisableOthers), &cfg.disableOthersVoiceEffects) &&
+        !layout.measuring()) {
+        dirty = true;
+    }
+    if (!layout.measuring() && ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", loc.tr(TextKey::VoiceEffectsDisableOthersTip));
+    }
 }
 
 void ConfigMenu::renderBlacklistTabWithState(config::ClientConfig& cfg,
@@ -2148,7 +2577,8 @@ void ConfigMenu::renderBlacklistTabImpl(config::ClientConfig& cfg,
     }
 
     const bool connectedView = layout.measuring() ? true : view.connected;
-    const bool showFilterBtns = layout.measuring() ? true : view.nearbyListEnabled;
+    // "All" and "Recent" are always offered; "Nearby" only when the server enables the nearby list.
+    const bool showNearbyBtn = layout.measuring() ? true : view.nearbyListEnabled;
 
     // -------------------------------------------------------------------------
     // Precompute exact content-driven minimums for Part 1 & Part 2
@@ -2173,11 +2603,11 @@ void ConfigMenu::renderBlacklistTabImpl(config::ClientConfig& cfg,
     const char* titleOnlineTxt  = loc.tr(TextKey::BlacklistPlayersOnline);
     const char* allFilterTxt    = loc.tr(TextKey::BlacklistFilterAll);
     const char* nearbyFilterTxt = loc.tr(TextKey::BlacklistFilterNearby);
-    const float filterBtnsW     = showFilterBtns
-        ? (calcBtnWidth(allFilterTxt) + calcBtnWidth(nearbyFilterTxt) + style.ItemInnerSpacing.x)
-        : 0.0f;
+    const char* recentFilterTxt = loc.tr(TextKey::BlacklistFilterRecent);
+    const float filterBtnsW     = calcBtnWidth(allFilterTxt) + style.ItemInnerSpacing.x + calcBtnWidth(recentFilterTxt) +
+        (showNearbyBtn ? (style.ItemInnerSpacing.x + calcBtnWidth(nearbyFilterTxt)) : 0.0f);
     const float leftHeaderMinW = ImGui::CalcTextSize(titleOnlineTxt).x +
-        (showFilterBtns ? (style.ItemSpacing.x + filterBtnsW) : 0.0f) + childChromeW;
+        style.ItemSpacing.x + filterBtnsW + childChromeW;
     const float leftRowMinW = kMinPlayerNameW + maxBadgeW + style.ItemSpacing.x +
         vol200W + style.ItemInnerSpacing.x + maxActionBtnW + childChromeW;
     const float leftMinW  = (std::max)(leftHeaderMinW, leftRowMinW);
@@ -2336,7 +2766,7 @@ void ConfigMenu::renderBlacklistTabImpl(config::ClientConfig& cfg,
 
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted(titleOnlineTxt);
-            if (showFilterBtns) {
+            {
                 const float titleEndX = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x;
                 if (titleEndX + style.ItemSpacing.x + filterBtnsW <= hdrMaxX) {
                     ImGui::SameLine((std::max)(titleEndX + style.ItemSpacing.x, hdrMaxX - filterBtnsW));
@@ -2344,27 +2774,44 @@ void ConfigMenu::renderBlacklistTabImpl(config::ClientConfig& cfg,
                     ImGui::SameLine(0.0f, style.ItemSpacing.x);
                 }
 
-                auto drawFilterBtn = [&](const char* lbl, bool active, bool targetNearby) {
+                auto drawFilterBtn = [&](const char* lbl, bool active, bool targetNearby, bool targetRecent) {
                     if (active) {
                         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.44f, 0.72f, 0.95f));
                         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.52f, 0.82f, 1.0f));
                     }
                     if (ImGui::SmallButton(lbl) && !layout.measuring()) {
                         nearbyOnlyFilter_ = targetNearby;
+                        recentFilter_     = targetRecent;
                     }
                     if (active) {
                         ImGui::PopStyleColor(2);
                     }
                 };
-                drawFilterBtn(allFilterTxt, !nearbyOnlyFilter_, false);
+                drawFilterBtn(allFilterTxt, !nearbyOnlyFilter_ && !recentFilter_, false, false);
+                if (showNearbyBtn) {
+                    ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+                    drawFilterBtn(nearbyFilterTxt, nearbyOnlyFilter_ && !recentFilter_, true, false);
+                }
                 ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
-                drawFilterBtn(nearbyFilterTxt, nearbyOnlyFilter_, true);
+                drawFilterBtn(recentFilterTxt, recentFilter_, false, true);
+                if (!layout.measuring() && ImGui::IsItemHovered()) {
+                    setWrappedTooltip(loc.tr(TextKey::RecentFilterTip));
+                }
             }
             ImGui::Separator();
 
             if (!layout.measuring()) {
                 listedPlayersScratch_.clear();
-                if (view.nearbyListEnabled && nearbyOnlyFilter_ && precomputedNearbyOrder != nullptr) {
+                listedRecentScratch_.clear();
+                if (recentFilter_) {
+                    for (const auto& r : view.recentSpeakers) {
+                        if (!filter.empty() && !containsIgnoreCase(r.player.name, filter)) {
+                            continue;
+                        }
+                        listedPlayersScratch_.push_back(&r.player);
+                        listedRecentScratch_.push_back(&r);
+                    }
+                } else if (view.nearbyListEnabled && nearbyOnlyFilter_ && precomputedNearbyOrder != nullptr) {
                     for (const std::size_t idx : *precomputedNearbyOrder) {
                         if (idx >= view.onlinePlayers.size()) {
                             continue;
@@ -2410,14 +2857,54 @@ void ConfigMenu::renderBlacklistTabImpl(config::ClientConfig& cfg,
                     }
                 }
 
-                if (listedPlayersScratch_.empty() && view.nearbyListEnabled && nearbyOnlyFilter_) {
+                if (listedPlayersScratch_.empty() && recentFilter_) {
+                    ImGui::TextDisabled("%s", loc.tr(TextKey::RecentEmpty));
+                } else if (listedPlayersScratch_.empty() && view.nearbyListEnabled && nearbyOnlyFilter_) {
                     ImGui::TextDisabled("%s", loc.tr(TextKey::BlacklistNearbyEmpty));
                 }
 
-                for (const BlacklistOnlinePlayerView* pPtr : listedPlayersScratch_) {
-                    const auto& p = *pPtr;
+                for (std::size_t rowIdx = 0; rowIdx < listedPlayersScratch_.size(); ++rowIdx) {
+                    const auto& p = *listedPlayersScratch_[rowIdx];
+                    const RecentSpeakerRowView* recentRow =
+                        (recentFilter_ && rowIdx < listedRecentScratch_.size()) ? listedRecentScratch_[rowIdx] : nullptr;
+                    if (!recentFilter_ && nearbyOnlyFilter_ && view.nearbyListEnabled) {
+                        // Nearby list: show who is speaking or spoke recently, like the Recent list.
+                        for (const auto& r : view.recentSpeakers) {
+                            if (r.connected && r.player.id == p.id && r.player.name == p.name) {
+                                recentRow = &r;
+                                break;
+                            }
+                        }
+                    }
                     char rowLabel[96];
-                    std::snprintf(rowLabel, sizeof(rowLabel), "%s [%u]", p.name.c_str(), static_cast<unsigned>(p.id));
+                    if (recentRow && !recentRow->connected) {
+                        // The id may already belong to someone else.
+                        std::snprintf(rowLabel, sizeof(rowLabel), "%s", p.name.c_str());
+                    } else {
+                        std::snprintf(rowLabel, sizeof(rowLabel), "%s [%u]", p.name.c_str(), static_cast<unsigned>(p.id));
+                    }
+                    char recentBuf[96]{};
+                    if (recentRow) {
+                        char agoBuf[48]{};
+                        if (recentRow->speaking) {
+                            std::snprintf(agoBuf, sizeof(agoBuf), "%s", loc.tr(TextKey::RecentSpeakingNow));
+                        } else if (recentRow->secondsAgo < 60u) {
+                            std::snprintf(agoBuf, sizeof(agoBuf), loc.tr(TextKey::RecentSecondsAgoFmt),
+                                          static_cast<unsigned>(recentRow->secondsAgo));
+                        } else {
+                            std::snprintf(agoBuf, sizeof(agoBuf), loc.tr(TextKey::RecentMinutesAgoFmt),
+                                          static_cast<unsigned>(recentRow->secondsAgo / 60u));
+                        }
+                        if (recentRow->connected) {
+                            std::snprintf(recentBuf, sizeof(recentBuf), "%s", agoBuf);
+                        } else {
+                            std::snprintf(recentBuf, sizeof(recentBuf), "%s \xC2\xB7 %s",
+                                          loc.tr(TextKey::RecentLeftServer), agoBuf);
+                        }
+                    }
+                    const float recentBlockW = recentRow
+                        ? (ImGui::CalcTextSize(recentBuf).x + style.ItemSpacing.x)
+                        : 0.0f;
 
                     const int volPct = cfg.getPlayerVolumePct(p.name, view.serverEndpoint);
                     char volBtnDisplay[16]{};
@@ -2455,7 +2942,8 @@ void ConfigMenu::renderBlacklistTabImpl(config::ClientConfig& cfg,
                         }
                     }
 
-                    ImGui::PushID(static_cast<int>(p.id));
+                    // Recent rows can repeat an id (a player who left and the one who got the id).
+                    ImGui::PushID(recentFilter_ ? static_cast<int>(0x10000u + rowIdx) : static_cast<int>(p.id));
                     const float winX         = ImGui::GetWindowPos().x;
                     const float rowStart     = ImGui::GetCursorPosX();
                     const float availRowW    = leftW - style.WindowPadding.x * 2.0f - style.ScrollbarSize;
@@ -2464,7 +2952,8 @@ void ConfigMenu::renderBlacklistTabImpl(config::ClientConfig& cfg,
                     const float statusBlockW = (showStatus && statusBadge)
                         ? (kStatusIconPx + 4.0f + ImGui::CalcTextSize(statusBadge).x + style.ItemSpacing.x)
                         : 0.0f;
-                    const float maxNameW = (std::max)(40.0f, availRowW - btnsW - statusBlockW - style.ItemSpacing.x);
+                    const float maxNameW =
+                        (std::max)(40.0f, availRowW - btnsW - statusBlockW - recentBlockW - style.ItemSpacing.x);
                     fitUtf8TextToWidthInto(rowLabel, maxNameW, fittedNameScratch_);
 
                     ImGui::AlignTextToFramePadding();
@@ -2473,6 +2962,15 @@ void ConfigMenu::renderBlacklistTabImpl(config::ClientConfig& cfg,
                         ImGui::SetTooltip("%s", rowLabel);
                     }
                     float lineEndX = ImGui::GetItemRectMax().x - winX;
+                    if (recentRow) {
+                        ImGui::SameLine(0.0f, style.ItemSpacing.x);
+                        ImGui::AlignTextToFramePadding();
+                        const ImVec4 recentCol = recentRow->speaking
+                            ? ImVec4(0.40f, 0.85f, 0.45f, 1.0f)
+                            : ImGui::GetStyle().Colors[ImGuiCol_TextDisabled];
+                        ImGui::TextColored(recentCol, "%s", recentBuf);
+                        lineEndX = ImGui::GetItemRectMax().x - winX;
+                    }
 
                     if (showStatus && statusBadge) {
                         ImGui::SameLine(0.0f, style.ItemSpacing.x);
@@ -2944,6 +3442,7 @@ void ConfigMenu::renderBlacklistTab(config::ClientConfig& cfg,
             cachedBlacklistView_.serverEndpoint.clear();
             cachedBlacklistView_.serverName.clear();
             cachedBlacklistView_.onlinePlayers.clear();
+            cachedBlacklistView_.recentSpeakers.clear();
             cachedNearbyOrder_.clear();
         } else {
             cachedBlacklistView_.serverEndpoint = samp.getServerEndpointKey();
@@ -2965,6 +3464,31 @@ void ConfigMenu::renderBlacklistTab(config::ClientConfig& cfg,
             }
             if (cachedBlacklistView_.onlinePlayers.size() > n) {
                 cachedBlacklistView_.onlinePlayers.resize(n);
+            }
+
+            // "Recently talked": names were captured while they spoke (converted like the online list).
+            cachedBlacklistView_.recentSpeakers.clear();
+            for (const auto& r : audio::PlaybackEngine::instance().recentSpeakersSnapshot()) {
+                RecentSpeakerRowView row{};
+                row.player.id = r.playerId;
+                util::ensureUtf8NameInto(r.playerName, row.player.name);
+                row.speaking   = r.speaking;
+                row.connected  = r.connected;
+                row.secondsAgo = r.speaking
+                    ? 0u
+                    : static_cast<std::uint32_t>((std::max<std::int64_t>)(
+                          0, std::chrono::duration_cast<std::chrono::seconds>(now - r.lastHeard).count()));
+                if (r.connected) {
+                    for (const auto& online : cachedBlacklistView_.onlinePlayers) {
+                        if (online.id == r.playerId) {
+                            row.player.voiceState     = online.voiceState;
+                            row.player.streamedIn     = online.streamedIn;
+                            row.player.distanceMeters = online.distanceMeters;
+                            break;
+                        }
+                    }
+                }
+                cachedBlacklistView_.recentSpeakers.push_back(std::move(row));
             }
 
             cachedNearbyOrder_.clear();

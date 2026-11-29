@@ -125,6 +125,12 @@ en.WelcomeDownloadPre=Always download and update from the
 en.FinishedDownloadPre=New versions are published on the
 en.WelcomeDownloadLink=official SampVoice Plus page
 en.FinishedDownloadLink=official SampVoice Plus page
+en.SampMissingHint=SA-MP was not found in this folder. Install SA-MP first:
+en.ReadyFilesHeader=Files that will be installed in the game folder:
+en.ReadySavedHeader=Will be saved to sampvoice-plus\backup\ before being replaced or removed (restored when SampVoice Plus is uninstalled):
+en.ReadyRemovedHeader=Legacy SampVoice files that will be removed:
+en.ReadySettingsHeader=Settings file that will be created:
+en.ReadyFolderTag=(folder)
 
 ; --- Bahasa Indonesia (id) ---
 id.MissingGtaExe=gta_sa.exe tidak ditemukan di folder ini. Pilih folder GTA San Andreas 1.0 Anda.
@@ -164,6 +170,12 @@ id.WelcomeDownloadPre=Selalu unduh dan perbarui dari
 id.FinishedDownloadPre=Versi baru tersedia di
 id.WelcomeDownloadLink=halaman resmi SampVoice Plus
 id.FinishedDownloadLink=halaman resmi SampVoice Plus
+id.SampMissingHint=SA-MP tidak ditemukan di folder ini. Instal SA-MP terlebih dahulu:
+id.ReadyFilesHeader=File yang akan dipasang di folder game:
+id.ReadySavedHeader=Akan disimpan di sampvoice-plus\backup\ sebelum diganti atau dihapus (dipulihkan saat SampVoice Plus dicopot):
+id.ReadyRemovedHeader=File SampVoice lama yang akan dihapus:
+id.ReadySettingsHeader=File pengaturan yang akan dibuat:
+id.ReadyFolderTag=(folder)
 
 ; --- Deutsch (de) ---
 de.MissingGtaExe=gta_sa.exe wurde in diesem Ordner nicht gefunden. Bitte wählen Sie Ihren GTA San Andreas 1.0 Ordner.
@@ -203,6 +215,12 @@ de.WelcomeDownloadPre=Immer herunterladen und aktualisieren über die
 de.FinishedDownloadPre=Neue Versionen erscheinen auf der
 de.WelcomeDownloadLink=offizielle SampVoice-Plus-Seite
 de.FinishedDownloadLink=offiziellen SampVoice-Plus-Seite
+de.SampMissingHint=SA-MP wurde in diesem Ordner nicht gefunden. Installiere zuerst SA-MP:
+de.ReadyFilesHeader=Dateien, die im Spielordner installiert werden:
+de.ReadySavedHeader=Wird vor dem Ersetzen oder Entfernen in sampvoice-plus\backup\ gesichert (beim Deinstallieren von SampVoice Plus wiederhergestellt):
+de.ReadyRemovedHeader=Dateien des alten SampVoice, die entfernt werden:
+de.ReadySettingsHeader=Einstellungsdatei, die erstellt wird:
+de.ReadyFolderTag=(Ordner)
 
 ; --- Español (es) ---
 es.MissingGtaExe=No se encontró gta_sa.exe en esta carpeta. Seleccione su carpeta de GTA San Andreas 1.0.
@@ -242,6 +260,12 @@ es.WelcomeDownloadPre=Descargue y actualice siempre desde la
 es.FinishedDownloadPre=Las nuevas versiones están en la
 es.WelcomeDownloadLink=página oficial de SampVoice Plus
 es.FinishedDownloadLink=página oficial de SampVoice Plus
+es.SampMissingHint=SA-MP no se encontró en esta carpeta. Instala SA-MP primero:
+es.ReadyFilesHeader=Archivos que se instalarán en la carpeta del juego:
+es.ReadySavedHeader=Se guardarán en sampvoice-plus\backup\ antes de reemplazarse o eliminarse (se restauran al desinstalar SampVoice Plus):
+es.ReadyRemovedHeader=Archivos de SampVoice antiguo que se eliminarán:
+es.ReadySettingsHeader=Archivo de configuración que se creará:
+es.ReadyFolderTag=(carpeta)
 
 ; --- Français (fr) ---
 fr.MissingGtaExe=gta_sa.exe est introuvable dans ce dossier. Veuillez sélectionner votre dossier GTA San Andreas 1.0.
@@ -281,6 +305,12 @@ fr.WelcomeDownloadPre=Téléchargez et mettez toujours à jour via la
 fr.FinishedDownloadPre=Les nouvelles versions se trouvent sur la
 fr.WelcomeDownloadLink=page officielle de SampVoice Plus
 fr.FinishedDownloadLink=page officielle de SampVoice Plus
+fr.SampMissingHint=SA-MP est introuvable dans ce dossier. Installez d'abord SA-MP :
+fr.ReadyFilesHeader=Fichiers qui seront installés dans le dossier du jeu :
+fr.ReadySavedHeader=Seront sauvegardés dans sampvoice-plus\backup\ avant d'être remplacés ou supprimés (restaurés à la désinstallation de SampVoice Plus) :
+fr.ReadyRemovedHeader=Fichiers de l'ancien SampVoice qui seront supprimés :
+fr.ReadySettingsHeader=Fichier de configuration qui sera créé :
+fr.ReadyFolderTag=(dossier)
 
 ; --- Italiano (it) ---
 it.MissingGtaExe=gta_sa.exe non trovato in questa cartella. Seleziona la cartella di GTA San Andreas 1.0.
@@ -320,6 +350,12 @@ it.WelcomeDownloadPre=Scarica e aggiorna sempre dalla
 it.FinishedDownloadPre=Le nuove versioni si trovano sulla
 it.WelcomeDownloadLink=pagina ufficiale di SampVoice Plus
 it.FinishedDownloadLink=pagina ufficiale di SampVoice Plus
+it.SampMissingHint=SA-MP non è stato trovato in questa cartella. Installa prima SA-MP:
+it.ReadyFilesHeader=File che verranno installati nella cartella del gioco:
+it.ReadySavedHeader=Verranno salvati in sampvoice-plus\backup\ prima di essere sostituiti o rimossi (ripristinati quando SampVoice Plus viene disinstallato):
+it.ReadyRemovedHeader=File del vecchio SampVoice che verranno rimossi:
+it.ReadySettingsHeader=File di impostazioni che verrà creato:
+it.ReadyFolderTag=(cartella)
 
 ; --- Magyar (hu) ---
 hu.MissingGtaExe=A gta_sa.exe nem található ebben a mappában. Válaszd ki a GTA San Andreas 1.0 mappáját.
@@ -359,6 +395,12 @@ hu.WelcomeDownloadPre=Mindig innen töltsd le és frissítsd:
 hu.FinishedDownloadPre=Az új verziók itt érhetők el:
 hu.WelcomeDownloadLink=SampVoice Plus hivatalos oldala
 hu.FinishedDownloadLink=SampVoice Plus hivatalos oldala
+hu.SampMissingHint=Ebben a mappában nem található SA-MP. Előbb telepítsd az SA-MP-t:
+hu.ReadyFilesHeader=A játék mappájába telepítendő fájlok:
+hu.ReadySavedHeader=Csere vagy törlés előtt ide lesznek mentve: sampvoice-plus\backup\ (a SampVoice Plus eltávolításakor visszaállnak):
+hu.ReadyRemovedHeader=Törlendő régi SampVoice fájlok:
+hu.ReadySettingsHeader=Létrehozandó beállításfájl:
+hu.ReadyFolderTag=(mappa)
 
 ; --- Polski (pl) ---
 pl.MissingGtaExe=Nie znaleziono gta_sa.exe w tym folderze. Wybierz folder gry GTA San Andreas 1.0.
@@ -398,6 +440,12 @@ pl.WelcomeDownloadPre=Zawsze pobieraj i aktualizuj przez
 pl.FinishedDownloadPre=Nowe wersje są publikowane na
 pl.WelcomeDownloadLink=oficjalną stronę SampVoice Plus
 pl.FinishedDownloadLink=oficjalnej stronie SampVoice Plus
+pl.SampMissingHint=Nie znaleziono SA-MP w tym folderze. Najpierw zainstaluj SA-MP:
+pl.ReadyFilesHeader=Pliki, które zostaną zainstalowane w folderze gry:
+pl.ReadySavedHeader=Zostaną zapisane w sampvoice-plus\backup\ przed zastąpieniem lub usunięciem (przywracane po odinstalowaniu SampVoice Plus):
+pl.ReadyRemovedHeader=Pliki starego SampVoice, które zostaną usunięte:
+pl.ReadySettingsHeader=Plik ustawień, który zostanie utworzony:
+pl.ReadyFolderTag=(folder)
 
 ; --- Português (pt) ---
 pt.MissingGtaExe=O arquivo gta_sa.exe não foi encontrado nesta pasta. Selecione a pasta do GTA San Andreas 1.0.
@@ -437,6 +485,12 @@ pt.WelcomeDownloadPre=Baixe e atualize sempre pela
 pt.FinishedDownloadPre=Novas versões ficam na
 pt.WelcomeDownloadLink=página oficial do SampVoice Plus
 pt.FinishedDownloadLink=página oficial do SampVoice Plus
+pt.SampMissingHint=O SA-MP não foi encontrado nesta pasta. Instale o SA-MP primeiro:
+pt.ReadyFilesHeader=Arquivos que serão instalados na pasta do jogo:
+pt.ReadySavedHeader=Serão guardados em sampvoice-plus\backup\ antes de serem substituídos ou removidos (restaurados ao desinstalar o SampVoice Plus):
+pt.ReadyRemovedHeader=Arquivos do SampVoice antigo que serão removidos:
+pt.ReadySettingsHeader=Arquivo de configurações que será criado:
+pt.ReadyFolderTag=(pasta)
 
 ; --- Română (ro) ---
 ro.MissingGtaExe=gta_sa.exe nu a fost găsit în acest folder. Selectați folderul GTA San Andreas 1.0.
@@ -476,6 +530,12 @@ ro.WelcomeDownloadPre=Descarcă și actualizează mereu de pe
 ro.FinishedDownloadPre=Versiunile noi se găsesc pe
 ro.WelcomeDownloadLink=pagina oficială SampVoice Plus
 ro.FinishedDownloadLink=pagina oficială SampVoice Plus
+ro.SampMissingHint=SA-MP nu a fost găsit în acest folder. Instalează mai întâi SA-MP:
+ro.ReadyFilesHeader=Fișiere care vor fi instalate în folderul jocului:
+ro.ReadySavedHeader=Vor fi salvate în sampvoice-plus\backup\ înainte de a fi înlocuite sau șterse (restaurate la dezinstalarea SampVoice Plus):
+ro.ReadyRemovedHeader=Fișiere SampVoice vechi care vor fi șterse:
+ro.ReadySettingsHeader=Fișier de setări care va fi creat:
+ro.ReadyFolderTag=(folder)
 
 ; --- Tiếng Việt (vi) ---
 vi.MissingGtaExe=Không tìm thấy gta_sa.exe trong thư mục này. Vui lòng chọn thư mục GTA San Andreas 1.0.
@@ -515,6 +575,12 @@ vi.WelcomeDownloadPre=Luôn tải và cập nhật tại
 vi.FinishedDownloadPre=Các phiên bản mới có trên
 vi.WelcomeDownloadLink=trang chính thức của SampVoice Plus
 vi.FinishedDownloadLink=trang chính thức của SampVoice Plus
+vi.SampMissingHint=Không tìm thấy SA-MP trong thư mục này. Hãy cài SA-MP trước:
+vi.ReadyFilesHeader=Các tệp sẽ được cài vào thư mục game:
+vi.ReadySavedHeader=Sẽ được lưu vào sampvoice-plus\backup\ trước khi bị thay thế hoặc xóa (khôi phục khi gỡ SampVoice Plus):
+vi.ReadyRemovedHeader=Các tệp SampVoice cũ sẽ bị xóa:
+vi.ReadySettingsHeader=Tệp cài đặt sẽ được tạo:
+vi.ReadyFolderTag=(thư mục)
 
 ; --- Türkçe (tr) ---
 tr.MissingGtaExe=Bu klasörde gta_sa.exe bulunamadı. Lütfen GTA San Andreas 1.0 klasörünü seçin.
@@ -554,6 +620,12 @@ tr.WelcomeDownloadPre=Her zaman buradan indirin ve güncelleyin:
 tr.FinishedDownloadPre=Yeni sürümler burada yayınlanır:
 tr.WelcomeDownloadLink=resmi SampVoice Plus sayfası
 tr.FinishedDownloadLink=resmi SampVoice Plus sayfası
+tr.SampMissingHint=Bu klasörde SA-MP bulunamadı. Önce SA-MP'yi kurun:
+tr.ReadyFilesHeader=Oyun klasörüne kurulacak dosyalar:
+tr.ReadySavedHeader=Değiştirilmeden veya silinmeden önce sampvoice-plus\backup\ klasörüne kaydedilecek (SampVoice Plus kaldırılınca geri yüklenir):
+tr.ReadyRemovedHeader=Silinecek eski SampVoice dosyaları:
+tr.ReadySettingsHeader=Oluşturulacak ayar dosyası:
+tr.ReadyFolderTag=(klasör)
 
 ; --- Български (bg) ---
 bg.MissingGtaExe=gta_sa.exe не е намерен в тази папка. Моля, изберете папката на GTA San Andreas 1.0.
@@ -593,6 +665,12 @@ bg.WelcomeDownloadPre=Винаги изтегляйте и обновявайт�
 bg.FinishedDownloadPre=Новите версии се публикуват на
 bg.WelcomeDownloadLink=официалната страница на SampVoice Plus
 bg.FinishedDownloadLink=официалната страница на SampVoice Plus
+bg.SampMissingHint=SA-MP не е намерен в тази папка. Първо инсталирайте SA-MP:
+bg.ReadyFilesHeader=Файлове, които ще бъдат инсталирани в папката на играта:
+bg.ReadySavedHeader=Ще бъдат запазени в sampvoice-plus\backup\ преди замяна или изтриване (възстановяват се при деинсталиране на SampVoice Plus):
+bg.ReadyRemovedHeader=Файлове на стария SampVoice, които ще бъдат изтрити:
+bg.ReadySettingsHeader=Файл с настройки, който ще бъде създаден:
+bg.ReadyFolderTag=(папка)
 
 ; --- Русский (ru) ---
 ru.MissingGtaExe=Файл gta_sa.exe не найден в этой папке. Укажите папку с GTA San Andreas 1.0.
@@ -632,6 +710,12 @@ ru.WelcomeDownloadPre=Всегда скачивайте и обновляйте 
 ru.FinishedDownloadPre=Новые версии доступны на
 ru.WelcomeDownloadLink=официальной страницы SampVoice Plus
 ru.FinishedDownloadLink=официальной странице SampVoice Plus
+ru.SampMissingHint=SA-MP не найден в этой папке. Сначала установите SA-MP:
+ru.ReadyFilesHeader=Файлы, которые будут установлены в папку игры:
+ru.ReadySavedHeader=Будут сохранены в sampvoice-plus\backup\ перед заменой или удалением (восстанавливаются при удалении SampVoice Plus):
+ru.ReadyRemovedHeader=Файлы старого SampVoice, которые будут удалены:
+ru.ReadySettingsHeader=Файл настроек, который будет создан:
+ru.ReadyFolderTag=(папка)
 
 ; --- Українська (uk) ---
 uk.MissingGtaExe=У цій папці не знайдено gta_sa.exe. Виберіть папку з GTA San Andreas 1.0.
@@ -671,6 +755,12 @@ uk.WelcomeDownloadPre=Завжди завантажуйте та оновлюй�
 uk.FinishedDownloadPre=Нові версії публікуються на
 uk.WelcomeDownloadLink=офіційної сторінки SampVoice Plus
 uk.FinishedDownloadLink=офіційній сторінці SampVoice Plus
+uk.SampMissingHint=SA-MP не знайдено в цій папці. Спочатку встановіть SA-MP:
+uk.ReadyFilesHeader=Файли, які буде встановлено в папку гри:
+uk.ReadySavedHeader=Буде збережено в sampvoice-plus\backup\ перед заміною або видаленням (відновлюються під час видалення SampVoice Plus):
+uk.ReadyRemovedHeader=Файли старого SampVoice, які буде видалено:
+uk.ReadySettingsHeader=Файл налаштувань, який буде створено:
+uk.ReadyFolderTag=(папка)
 
 [Messages]
 ; --- English (en) ---
@@ -851,6 +941,8 @@ var
   SafeNoteLabel: TNewStaticText;
   LinkSampLabel: TNewStaticText;
   LinkOmpLabel: TNewStaticText;
+  SampMissingLabel: TNewStaticText;
+  PrevDirEditChange: TNotifyEvent;
   WelcomeDownloadPreLabel: TNewStaticText;
   WelcomeDownloadLinkLabel: TNewStaticText;
   FinishedDownloadPreLabel: TNewStaticText;
@@ -1628,20 +1720,65 @@ begin
   end;
 
   FitWrappedLabel(SafeNoteLabel, 0, TopY, W);
-  TopY := TopY + SafeNoteLabel.Height + ScaleY(10);
+end;
 
-  LinkSampLabel.Left := 0;
+// SA-MP download links on the folder page, shown only while the chosen GTA folder has no SA-MP.
+procedure LayoutSelectDirSampHint;
+var
+  TopY, LeftX, W: Integer;
+begin
+  LeftX := WizardForm.DirEdit.Left;
+  W := WizardForm.DirBrowseButton.Left + WizardForm.DirBrowseButton.Width - LeftX;
+  TopY := WizardForm.DirEdit.Top + WizardForm.DirEdit.Height + ScaleY(16);
+
+  FitWrappedLabel(SampMissingLabel, LeftX, TopY, W);
+  TopY := TopY + SampMissingLabel.Height + ScaleY(6);
+
+  LinkSampLabel.Left := LeftX;
   LinkSampLabel.Top := TopY;
   if LinkSampLabel.Width + ScaleX(18) + LinkOmpLabel.Width <= W then
   begin
-    LinkOmpLabel.Left := LinkSampLabel.Width + ScaleX(18);
+    LinkOmpLabel.Left := LeftX + LinkSampLabel.Width + ScaleX(18);
     LinkOmpLabel.Top := TopY;
   end
   else
   begin
-    LinkOmpLabel.Left := 0;
+    LinkOmpLabel.Left := LeftX;
     LinkOmpLabel.Top := TopY + LinkSampLabel.Height + ScaleY(4);
   end;
+end;
+
+// Next stays disabled until the chosen folder has GTA San Andreas and SA-MP; the hint says why,
+// and the download links show only when GTA is there but SA-MP is missing.
+procedure UpdateSelectDirSampHint;
+var
+  Dir: string;
+  HasGta, HasSamp: Boolean;
+begin
+  Dir := RemoveBackslash(Trim(WizardForm.DirEdit.Text));
+  HasGta := (Dir <> '') and FileExists(Dir + '\gta_sa.exe');
+  HasSamp := HasGta and FileExists(Dir + '\samp.dll') and FileExists(Dir + '\bass.dll');
+
+  if (Dir <> '') and not HasGta then
+    SampMissingLabel.Caption := CustomMessage('MissingGtaExe')
+  else
+    SampMissingLabel.Caption := CustomMessage('SampMissingHint');
+  SampMissingLabel.Visible := (Dir <> '') and not HasSamp;
+  LinkSampLabel.Visible := HasGta and not HasSamp;
+  LinkOmpLabel.Visible := HasGta and not HasSamp;
+  if SampMissingLabel.Visible then
+    LayoutSelectDirSampHint;
+
+  // Silent installs never wait on the button; ValidateSelectedDirectory decides there.
+  if not WizardSilent then
+    WizardForm.NextButton.Enabled := HasSamp;
+end;
+
+procedure DirEditChange(Sender: TObject);
+begin
+  if PrevDirEditChange <> nil then
+    PrevDirEditChange(Sender);
+  UpdateSelectDirSampHint;
 end;
 
 procedure UpdateDetectPageControls;
@@ -1810,17 +1947,32 @@ begin
   SafeNoteLabel.AutoSize := True;
   SafeNoteLabel.Caption := CustomMessage('SharedFilesNote');
 
-  LinkSampLabel := TNewStaticText.Create(DetectPage);
-  LinkSampLabel.Parent := DetectPage.Surface;
-  LinkSampLabel.Left := 0;
-  LinkSampLabel.Caption := CustomMessage('DownloadSampLink');
-  ConfigureThemeLinkLabel(LinkSampLabel, '');
+  SampMissingLabel := TNewStaticText.Create(WizardForm.SelectDirPage);
+  SampMissingLabel.Parent := WizardForm.SelectDirPage;
+  SampMissingLabel.WordWrap := True;
+  SampMissingLabel.AutoSize := True;
+  SampMissingLabel.Font.Style := [fsBold];
+  SampMissingLabel.Caption := CustomMessage('SampMissingHint');
+  SampMissingLabel.Visible := False;
 
-  LinkOmpLabel := TNewStaticText.Create(DetectPage);
-  LinkOmpLabel.Parent := DetectPage.Surface;
-  LinkOmpLabel.Left := 0;
+  LinkSampLabel := TNewStaticText.Create(WizardForm.SelectDirPage);
+  LinkSampLabel.Parent := WizardForm.SelectDirPage;
+  LinkSampLabel.Caption := CustomMessage('DownloadSampLink');
+  ConfigureThemeLinkLabel(LinkSampLabel, '{#SampDownloadURL}');
+  LinkSampLabel.Visible := False;
+
+  LinkOmpLabel := TNewStaticText.Create(WizardForm.SelectDirPage);
+  LinkOmpLabel.Parent := WizardForm.SelectDirPage;
   LinkOmpLabel.Caption := CustomMessage('DownloadOmpLink');
-  ConfigureThemeLinkLabel(LinkOmpLabel, '');
+  ConfigureThemeLinkLabel(LinkOmpLabel, '{#OmpLauncherURL}');
+  LinkOmpLabel.Visible := False;
+
+  PrevDirEditChange := WizardForm.DirEdit.OnChange;
+  WizardForm.DirEdit.OnChange := @DirEditChange;
+
+  // The Ready summary lists every file; wrap long lines instead of scrolling sideways.
+  WizardForm.ReadyMemo.ScrollBars := ssVertical;
+  WizardForm.ReadyMemo.WordWrap := True;
 
   WizardForm.ShowHint := True;
 
@@ -1902,7 +2054,13 @@ end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if CurPageID = wpWelcome then
+  // Pages reached with Back from the folder page must not keep its disabled Next button.
+  if (CurPageID = wpWelcome) or (CurPageID = DetectPage.ID) then
+    WizardForm.NextButton.Enabled := True;
+
+  if CurPageID = wpSelectDir then
+    UpdateSelectDirSampHint
+  else if CurPageID = wpWelcome then
     LayoutPageDownloadLink(WizardForm.WelcomeLabel2, WelcomeDownloadPreLabel, WelcomeDownloadLinkLabel)
   else if CurPageID = wpFinished then
     LayoutPageDownloadLink(WizardForm.FinishedLabel, FinishedDownloadPreLabel, FinishedDownloadLinkLabel);
@@ -1968,6 +2126,104 @@ begin
   end;
 end;
 
+// Legacy SampVoice files present in AppDir that the install saves to sampvoice-plus\backup\ (backup
+// mode) or deletes (uninstall mode); mirrors CreateBackupManifestBeforeInstall.
+function ListLegacyItems(const AppDir, Space, NewLine: string): string;
+var
+  FindRec: TFindRec;
+  LegacyUninsBase: string;
+begin
+  Result := '';
+  if FileExists(AppDir + '\sampvoice.asi') and not IsPlusClientAsi(AppDir + '\sampvoice.asi') then
+    Result := Result + Space + 'sampvoice.asi' + NewLine;
+  if FileExists(AppDir + '\bass_fx.dll') then
+    Result := Result + Space + 'bass_fx.dll' + NewLine;
+  if DirExists(AppDir + '\scripts') and FindFirst(AppDir + '\scripts\sampvoice*.asi', FindRec) then
+  begin
+    try
+      repeat
+        if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) and
+           not IsPlusClientAsi(AppDir + '\scripts\' + FindRec.Name) then
+          Result := Result + Space + 'scripts\' + FindRec.Name + NewLine;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+  if DirExists(AppDir + '\sampvoice') then
+    Result := Result + Space + 'sampvoice\ ' + CustomMessage('ReadyFolderTag') + NewLine;
+  if LegacyRegistryFound and (LegacyUninstallerPath <> '') and
+     (CompareText(NormalizeDir(ExtractFileDir(LegacyUninstallerPath)), NormalizeDir(AppDir)) = 0) then
+  begin
+    LegacyUninsBase := ChangeFileExt(ExtractFileName(LegacyUninstallerPath), '');
+    if FileExists(AppDir + '\' + LegacyUninsBase + '.exe') then
+      Result := Result + Space + LegacyUninsBase + '.exe' + NewLine;
+    if FileExists(AppDir + '\' + LegacyUninsBase + '.dat') then
+      Result := Result + Space + LegacyUninsBase + '.dat' + NewLine;
+  end;
+end;
+
+// SampVoice Plus copies left in scripts\ (manual installs): always moved to the backup.
+function ListPlusScriptsAsi(const AppDir, Space, NewLine: string): string;
+var
+  FindRec: TFindRec;
+begin
+  Result := '';
+  if DirExists(AppDir + '\scripts') and FindFirst(AppDir + '\scripts\sampvoice*.asi', FindRec) then
+  begin
+    try
+      repeat
+        if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) and
+           IsPlusClientAsi(AppDir + '\scripts\' + FindRec.Name) then
+          Result := Result + Space + 'scripts\' + FindRec.Name + NewLine;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+function BuildReadyFileList(const Space, NewLine: string): string;
+var
+  AppDir, Saved, Removed, Legacy, IniPath: string;
+  RemoveMode: Boolean;
+begin
+  AppDir := RemoveBackslash(WizardDirValue);
+
+  Result := NewLine + CustomMessage('ReadyFilesHeader') + NewLine +
+    Space + 'sampvoice.asi' + NewLine;
+  if ShouldInstallUal then
+    Result := Result + Space + 'dinput8.dll  (Ultimate ASI Loader)' + NewLine;
+  Result := Result +
+    Space + 'Uninstall SampVoice Plus.lnk' + NewLine +
+    Space + 'sampvoice-plus\unins000.exe' + NewLine +
+    Space + 'sampvoice-plus\unins000.dat' + NewLine +
+    Space + 'sampvoice-plus\manifest.ini' + NewLine +
+    Space + 'sampvoice-plus\THIRD-PARTY-NOTICES.txt' + NewLine;
+
+  Saved := ListPlusScriptsAsi(AppDir, Space, NewLine);
+  Removed := '';
+  if HasLegacyClient then
+  begin
+    Legacy := ListLegacyItems(AppDir, Space, NewLine);
+    RemoveMode := LegacyRemoveRadio.Checked;
+    if RemoveMode then
+      Removed := Legacy
+    else
+      Saved := Legacy + Saved;
+  end;
+  if Saved <> '' then
+    Result := Result + NewLine + CustomMessage('ReadySavedHeader') + NewLine + Saved;
+  if Removed <> '' then
+    Result := Result + NewLine + CustomMessage('ReadyRemovedHeader') + NewLine + Removed;
+
+  IniPath := ExpandConstant('{userdocs}\GTA San Andreas User Files\SAMP\sampvoice\sampvoice.ini');
+  if not FileExists(IniPath) then
+    Result := Result + NewLine + CustomMessage('ReadySettingsHeader') + NewLine + Space + IniPath + NewLine;
+
+  Result := Result + NewLine + CustomMessage('SharedFilesNote') + NewLine;
+end;
+
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
   MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: string): string;
 var
@@ -2011,6 +2267,7 @@ begin
       S := S + CustomMessage('SummaryLegacyBackup') + NewLine;
   end;
 
+  S := S + BuildReadyFileList(Space, NewLine);
   Result := S;
 end;
 

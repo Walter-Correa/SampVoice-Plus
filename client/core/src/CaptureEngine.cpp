@@ -1,4 +1,5 @@
 #include "svplus/client/CaptureEngine.hpp"
+#include "svplus/client/DenormalGuard.hpp"
 
 #include "svplus/common/Logger.hpp"
 
@@ -490,6 +491,8 @@ void CaptureEngine::shutdown() noexcept {
     }
     flushKeyTransitionBurst(std::chrono::steady_clock::now(), true);
     stopMicMonitorOnAudioThread("shutdown");
+    freeBeepStream();
+    setVoiceActivationMode(false);
     closeCaptureStream();
     encoder_.shutdown();
     txRing_.clear();
@@ -533,8 +536,11 @@ void CaptureEngine::shutdown() noexcept {
     micMonitorActive_ = false;
     hpPrevX_ = 0.0f;
     hpPrevY_ = 0.0f;
-    gateEnv_ = 0.0f;
     limiterEnv_ = 0.0f;
+    destroyNoiseSuppressor();
+    monitorFx_.configure(0u);
+    monitorFxApplied_ = 0u;
+    monitorVoiceFxDesired_.store(0u, std::memory_order_release);
     hasDevice_.store(false, std::memory_order_release);
     transmitting_.store(false, std::memory_order_release);
     serverRecordActive_.store(false, std::memory_order_release);
@@ -703,11 +709,17 @@ void CaptureEngine::startMicMonitorOnAudioThread() {
         return;
     }
 
-    if (api->ChannelSetAttribute) {
-        api->ChannelSetAttribute(monitorBassStream_, BASS_ATTRIB_VOL, 1.0f);
-    }
+    // Volume follows "Master volume" from the first frame (see the monitor loop in tick()).
+    monitorAppliedVolume_ = -1.0f;
 
     monitorRing_.clear();
+    monitorFx_.configure(0u);
+    monitorFxApplied_ = 0u;
+    monitorFxNoise_.reset();
+    monitorListenerDsp_ = ListenerVoiceDspState{};
+    monitorLoudGuardRunning_ = false;
+    monitorNoiseRunning_ = false;
+    monitorNeedsPrime_ = true;
     micMonitorActive_ = true;
     SVPLUS_LOG_INF_CAT("audio", "Microphone loopback monitor started (bitrate=%u bps)", curBitrate);
 }
@@ -798,10 +810,158 @@ constexpr float kMicLimiterReleaseCoeff     = 0.0005f;     // ~83 ms release at 
 
 } // namespace
 
+void CaptureEngine::resetNoiseSuppressor() noexcept {
+    micNoise_.reset();
+}
+
+void CaptureEngine::onVadFrame(void* ctx, float speechProbability, float inputRmsDb) noexcept {
+    auto* self = static_cast<CaptureEngine*>(ctx);
+    if (!self || !self->vadModeActive_) {
+        return;
+    }
+    // RNNoise sees the microphone before "Microphone gain"; judge the level others would hear.
+    self->vadSpeechOpen_ = self->vadGate_.onFrame(speechProbability, inputRmsDb + self->vadGainDb_);
+}
+
+void CaptureEngine::setVoiceActivationMode(bool active) noexcept {
+    if (vadModeActive_ == active) {
+        return;
+    }
+    vadModeActive_ = active;
+    vadGate_.reset();
+    vadSpeechOpen_ = false;
+    vadPreRollPos_ = 0;
+    vadPreRollCount_ = 0;
+    vadOpenUi_.store(false, std::memory_order_release);
+    if (!active) {
+        micNoise_.setFrameObserver(nullptr, nullptr);
+        vadNoise_.destroy();
+        vadKeyInUse_.store(0u, std::memory_order_release);
+    }
+    SVPLUS_LOG_INF_CAT("audio", "Voice detection talk mode %s", active ? "enabled" : "disabled");
+}
+
+void CaptureEngine::pushVadPreRoll(std::span<const std::int16_t> pcm) noexcept {
+    if (pcm.size() >= kVadPreRollSamples) {
+        pcm = pcm.last(kVadPreRollSamples);
+    }
+    for (const std::int16_t s : pcm) {
+        vadPreRoll_[vadPreRollPos_] = s;
+        vadPreRollPos_ = (vadPreRollPos_ + 1u) % kVadPreRollSamples;
+    }
+    vadPreRollCount_ = (std::min)(vadPreRollCount_ + pcm.size(), kVadPreRollSamples);
+}
+
+void CaptureEngine::moveVadPreRollToTx() noexcept {
+    if (vadPreRollCount_ == 0u) {
+        return;
+    }
+    const std::size_t start = (vadPreRollPos_ + kVadPreRollSamples - vadPreRollCount_) % kVadPreRollSamples;
+    const std::size_t first = (std::min)(vadPreRollCount_, kVadPreRollSamples - start);
+    txRing_.push(vadPreRoll_.data() + start, first);
+    if (vadPreRollCount_ > first) {
+        txRing_.push(vadPreRoll_.data(), vadPreRollCount_ - first);
+    }
+    vadPreRollPos_ = 0;
+    vadPreRollCount_ = 0;
+}
+
+void CaptureEngine::playMicBeep(bool on, const CoreConfig& cfg) noexcept {
+    const IBassLibrary* bass = bass_;
+    const BassApi* api = cachedBassApi_;
+    if (beepFailed_ || !bass || !api || !bass->isLoaded() || !api->StreamCreate || !api->StreamPutData ||
+        !api->ChannelPlay) {
+        return;
+    }
+    if (!beepBassStream_) {
+        // Same 200 ms playback buffer as the voice and monitor streams. A buffer as short as BASS's
+        // update period cannot be refilled in time and the output keeps repeating the beep.
+        DWORD prevBufferMs = DWORD(-1);
+        bool changedBuffer = false;
+        if (api->GetConfig && api->SetConfig) {
+            prevBufferMs = api->GetConfig(BASS_CONFIG_BUFFER);
+            if (prevBufferMs != DWORD(-1) && prevBufferMs != 200u) {
+                changedBuffer = (api->SetConfig(BASS_CONFIG_BUFFER, 200u) != FALSE);
+            }
+        }
+        beepBassStream_ = api->StreamCreate(static_cast<DWORD>(protocol::kFrequency), 1, 0, STREAMPROC_PUSH, nullptr);
+        if (changedBuffer && api->SetConfig) {
+            api->SetConfig(BASS_CONFIG_BUFFER, prevBufferMs);
+        }
+        if (!beepBassStream_) {
+            const int err = api->ErrorGetCode ? api->ErrorGetCode() : BASS_ERROR_UNKNOWN;
+            beepFailed_ = true;
+            SVPLUS_LOG_WRN_CAT("audio", "Failed to create BASS microphone beep stream (err=%d: %s)", err, bassErrorName(err));
+            return;
+        }
+    }
+    if (api->ChannelSetAttribute) {
+        const float volume = static_cast<float>(std::clamp(cfg.soundVolume, 0, 100)) / 100.0f;
+        api->ChannelSetAttribute(beepBassStream_, BASS_ATTRIB_VOL, volume);
+    }
+    // Restarting a push stream drops whatever is still queued (quick press and release). The beep
+    // is followed by silence so the playback buffer never holds the end of the beep when it drains.
+    api->ChannelPlay(beepBassStream_, TRUE);
+    const auto pcm = on ? micBeepOnPcm() : micBeepOffPcm();
+    api->StreamPutData(beepBassStream_, pcm.data(), static_cast<DWORD>(pcm.size() * sizeof(std::int16_t)));
+    static const std::array<std::int16_t, (protocol::kFrequency / 1000u) * 250u> kSilence{};
+    api->StreamPutData(beepBassStream_, kSilence.data(), static_cast<DWORD>(kSilence.size() * sizeof(std::int16_t)));
+}
+
+float CaptureEngine::measureMonitorQueuedMs() const noexcept {
+    const BassApi* api = cachedBassApi_;
+    if (!monitorBassStream_ || !api || !api->ChannelGetData) {
+        return 0.0f;
+    }
+    const DWORD bytes = api->ChannelGetData(monitorBassStream_, nullptr, BASS_DATA_AVAILABLE);
+    if (bytes == DWORD(-1)) {
+        return 0.0f;
+    }
+    return static_cast<float>(bytes) /
+           (static_cast<float>(protocol::kFrequency) * static_cast<float>(sizeof(std::int16_t)) / 1000.0f);
+}
+
+void CaptureEngine::freeBeepStream() noexcept {
+    const IBassLibrary* bass = bass_;
+    const BassApi* api = cachedBassApi_;
+    if (beepBassStream_ && !isProcessShuttingDown() && bass && api && bass->isLoaded()) {
+        if (api->ChannelStop) {
+            api->ChannelStop(beepBassStream_);
+        }
+        if (api->StreamFree) {
+            api->StreamFree(beepBassStream_);
+        }
+    }
+    beepBassStream_ = 0;
+    beepFailed_ = false;
+    beepTxState_ = false;
+    txBeeped_ = false;
+}
+
+void CaptureEngine::destroyNoiseSuppressor() noexcept {
+    micNoise_.destroy();
+}
+
+void CaptureEngine::runNoiseSuppressor(std::span<std::int16_t> pcm) noexcept {
+    bool created = false;
+    bool failedNow = false;
+    if (!micNoise_.ensureModel(&created, &failedNow)) {
+        if (failedNow) {
+            SVPLUS_LOG_WRN_CAT("audio", "RNNoise noise suppression unavailable; microphone audio passes through unfiltered");
+        }
+        return;
+    }
+    if (created) {
+        SVPLUS_LOG_INF_CAT("audio", "RNNoise noise suppression enabled");
+    }
+    micNoise_.process(pcm);
+}
+
 void CaptureEngine::processMicDsp(std::span<std::int16_t> pcm,
                                   float gain,
                                   bool suppressNoise,
                                   BlockLevelStats* outStats) noexcept {
+    const ScopedFlushDenormals noDenormals{};
     const bool useLimiter = (gain > 1.0f);
     if (!useLimiter) {
         limiterEnv_ = 0.0f;
@@ -811,33 +971,43 @@ void CaptureEngine::processMicDsp(std::span<std::int16_t> pcm,
     std::uint32_t postPeak = 0;
     double preSumSq = 0.0;
     double sumSq = 0.0;
-    for (auto& sample : pcm) {
+    for (const std::int16_t sample : pcm) {
         const std::int32_t rawSample = sample;
         const std::uint32_t rawAbs = static_cast<std::uint32_t>(rawSample < 0 ? -rawSample : rawSample);
         if (rawAbs > prePeak) {
             prePeak = rawAbs;
         }
         preSumSq += static_cast<double>(rawSample) * static_cast<double>(rawSample);
+    }
 
-        float x = static_cast<float>(rawSample);
-
-        if (suppressNoise) {
-            // 80 Hz high-pass rumble/plosive filter
+    if (suppressNoise) {
+        // 80 Hz high-pass rumble/plosive filter, then RNNoise (20 ms of latency: arbitrary block sizes)
+        for (auto& sample : pcm) {
+            const float x = static_cast<float>(sample);
             const float hp = x - hpPrevX_ + 0.9896f * hpPrevY_;
             hpPrevX_ = x;
             hpPrevY_ = hp;
-            x = hp;
-
-            // Smooth RMS noise gate
-            const float absNorm = std::fabs(x) / 32768.0f;
-            const float coeff   = (absNorm > gateEnv_) ? 0.05f : 0.0004f;
-            gateEnv_ += coeff * (absNorm - gateEnv_);
-            if (gateEnv_ < 0.0045f) {
-                const float atten = gateEnv_ / 0.0045f;
-                x *= atten * atten;
-            }
+            sample = static_cast<std::int16_t>(std::clamp(hp, -32767.0f, 32767.0f));
         }
+        micNoise_.setFrameObserver(vadModeActive_ ? &CaptureEngine::onVadFrame : nullptr, this);
+        runNoiseSuppressor(pcm);
+        if (vadNoise_.active()) {
+            vadNoise_.destroy();
+        }
+    } else {
+        if (micNoise_.active()) {
+            // Start from a clean model state (and no stale buffered frame) if suppression is re-enabled.
+            resetNoiseSuppressor();
+        }
+        if (vadModeActive_ && vadNoise_.ensureModel()) {
+            // "Voice detection" still needs RNNoise's speech probability; the audio is left as is.
+            vadNoise_.setFrameObserver(&CaptureEngine::onVadFrame, this);
+            vadNoise_.analyze(pcm);
+        }
+    }
 
+    for (auto& sample : pcm) {
+        float x = static_cast<float>(sample);
         x *= gain;
         if (useLimiter) {
             const float absNorm = std::fabs(x) / kMicLimiterHardMaxSample;
@@ -939,6 +1109,7 @@ void CaptureEngine::pollActivationKeys(
     bool inputBlocked,
     const char* inputBlockReason,
     bool allowToggleMode,
+    bool allowVoiceDetection,
     std::chrono::steady_clock::time_point now,
     bool& outAnyKeyHeld
 ) {
@@ -947,6 +1118,7 @@ void CaptureEngine::pollActivationKeys(
         inputBlocked,
         inputBlockReason,
         allowToggleMode,
+        allowVoiceDetection,
         hasDevice_.load(std::memory_order_acquire),
         &keyInputIsDown,
         const_cast<void*>(static_cast<const void*>(keyInput_)),
@@ -959,6 +1131,7 @@ void CaptureEngine::evaluateActivationKeys(
     bool inputBlocked,
     const char* inputBlockReason,
     bool allowToggleMode,
+    bool allowVoiceDetection,
     bool hasDeviceNow,
     bool (*isKeyPhysicallyDown)(std::uint8_t vk, void* ctx) noexcept,
     void* keyProbeCtx,
@@ -973,6 +1146,7 @@ void CaptureEngine::evaluateActivationKeys(
     std::vector<PendingTransitionLog> transitions;
     std::vector<std::uint8_t> latchClearedKeys;
     bool anyKeyHeld = false;
+    bool anyPhysicalHeld = false;
     bool anyConflictNow = false;
     std::uint8_t conflictVkNow = 0;
     KeyStateCallback keyCb;
@@ -982,6 +1156,27 @@ void CaptureEngine::evaluateActivationKeys(
         keyCb = onKeyState_;
         const bool micAvailable = cfg.microEnable && hasDeviceNow;
         const bool isToggleMode = allowToggleMode && (cfg.talkMode == TalkMode::Toggle);
+        // "Voice detection" holds one activation key down while speech is detected: the chosen key
+        // when the server registered it, else the first registered key. Physical keys keep working.
+        const bool isVoiceMode = allowVoiceDetection && (cfg.talkMode == TalkMode::VoiceActivation);
+        std::uint8_t voiceKey = 0;
+        if (isVoiceMode) {
+            for (const auto& b : activationKeys_) {
+                if (static_cast<std::uint32_t>(b.vk) == cfg.menuHotkey) {
+                    continue;
+                }
+                if (b.vk == cfg.voiceActivationKey) {
+                    voiceKey = b.vk;
+                    break;
+                }
+                if (voiceKey == 0u) {
+                    voiceKey = b.vk;
+                }
+            }
+        }
+        vadKeyInUse_.store(voiceKey, std::memory_order_release);
+        const bool voiceSpeaking = isVoiceMode && vadSpeechOpen_;
+        const bool serverMutedNow = serverMuted_.load(std::memory_order_acquire);
 
         for (auto& binding : activationKeys_) {
             const bool physDown = isKeyPhysicallyDown ? isKeyPhysicallyDown(binding.vk, keyProbeCtx) : false;
@@ -1009,12 +1204,17 @@ void CaptureEngine::evaluateActivationKeys(
                 continue;
             }
             binding.conflictWarned = false;
+            // Speech holding this key; it presses the key only while the server does not mute us.
+            const bool voiceHeld = voiceSpeaking && binding.vk == voiceKey;
+            const bool voiceDown = voiceHeld && !serverMutedNow;
 
             if (binding.muteLatched) {
                 binding.toggleLatched = false;
                 binding.rawDownLast   = false;
                 binding.physDownLast  = physDown;
-                if (!physDown) {
+                binding.voiceDownLast = voiceDown;
+                // Voice detection releases the latch when the speech ends, like lifting the key.
+                if (!physDown && !voiceHeld) {
                     binding.muteLatched = false;
                     latchClearedKeys.push_back(binding.vk);
                     transitions.push_back({binding.vk, false, "mute_latch_release"});
@@ -1022,7 +1222,7 @@ void CaptureEngine::evaluateActivationKeys(
                 continue;
             }
 
-            const bool rawDown = !inputBlocked && micAvailable && physDown;
+            const bool rawDown = !inputBlocked && micAvailable && (physDown || voiceDown);
             const bool wasToggleLatched = binding.toggleLatched;
             bool down = false;
             if (isToggleMode) {
@@ -1052,21 +1252,28 @@ void CaptureEngine::evaluateActivationKeys(
                         : "input_blocked";
                 } else if (wasToggleLatched && !allowToggleMode && !down) {
                     reason = "toggle_disallowed_by_server";
+                } else if (voiceDown != binding.voiceDownLast && physDown == binding.physDownLast) {
+                    reason = "voice_detection";
                 } else if (physDown == binding.physDownLast) {
                     reason = "unblocked_or_mic_restored";
                 }
                 binding.pressed = down;
                 transitions.push_back({binding.vk, down, reason});
             }
-            binding.physDownLast = physDown;
+            binding.physDownLast  = physDown;
+            binding.voiceDownLast = voiceDown;
             if (binding.pressed) {
                 anyKeyHeld = true;
+                if (physDown) {
+                    anyPhysicalHeld = true;
+                }
             }
         }
     }
 
     hasKeyConflict_.store(anyConflictNow, std::memory_order_release);
     conflictingKey_.store(conflictVkNow, std::memory_order_release);
+    keysHeldByVoiceOnly_ = anyKeyHeld && !anyPhysicalHeld;
     outAnyKeyHeld = anyKeyHeld;
 
     for (std::uint8_t vk : latchClearedKeys) {
@@ -1087,7 +1294,8 @@ void CaptureEngine::evaluateActivationKeys(
 void CaptureEngine::tick(const CoreConfig& cfg,
                          bool inputBlocked,
                          const char* inputBlockReason,
-                         bool allowToggleMode) {
+                         bool allowToggleMode,
+                         bool allowVoiceDetection) {
     const auto now = std::chrono::steady_clock::now();
     const IBassLibrary* bass = bass_;
     const BassApi* api = cachedBassApi_;
@@ -1173,8 +1381,19 @@ void CaptureEngine::tick(const CoreConfig& cfg,
         }
     }
 
+    const bool voiceMode = allowVoiceDetection && (cfg.talkMode == TalkMode::VoiceActivation);
+    setVoiceActivationMode(voiceMode);
+    if (voiceMode) {
+        vadGate_.setSensitivity(cfg.voiceActivationSensitivity);
+        if (!cfg.microEnable || !hasDevice_.load(std::memory_order_acquire) || !recordHandle_) {
+            vadGate_.reset();
+            vadSpeechOpen_ = false;
+        }
+        vadOpenUi_.store(vadSpeechOpen_, std::memory_order_release);
+    }
+
     bool anyKeyHeld = false;
-    pollActivationKeys(cfg, inputBlocked, inputBlockReason, allowToggleMode, now, anyKeyHeld);
+    pollActivationKeys(cfg, inputBlocked, inputBlockReason, allowToggleMode, allowVoiceDetection, now, anyKeyHeld);
     EncodedFrameCallback frameCb;
     {
         std::lock_guard lock(mutex_);
@@ -1207,6 +1426,24 @@ void CaptureEngine::tick(const CoreConfig& cfg,
         (anyKeyHeld || serverRecordActive_.load(std::memory_order_acquire));
     transmitting_.store(shouldTransmit, std::memory_order_release);
 
+    if (shouldTransmit != beepTxState_) {
+        beepTxState_ = shouldTransmit;
+        if (shouldTransmit) {
+            // No beeps for voice detection: one per sentence would be noise (and the microphone
+            // could pick the beep up).
+            const bool byVoice = keysHeldByVoiceOnly_ && !serverRecordActive_.load(std::memory_order_acquire);
+            txBeeped_ = cfg.microBeep && !byVoice;
+            if (txBeeped_) {
+                playMicBeep(true, cfg);
+            }
+        } else {
+            if (txBeeped_) {
+                playMicBeep(false, cfg);
+            }
+            txBeeped_ = false;
+        }
+    }
+
     if (!recordHandle_ || !bassLoaded || !api->ChannelGetData) {
         inputLevel_.store(0.0f, std::memory_order_release);
         txRing_.clear();
@@ -1235,6 +1472,13 @@ void CaptureEngine::tick(const CoreConfig& cfg,
         wasTransmitting_ = false;
         return;
     }
+    if (shouldTransmit && !wasTransmitting_) {
+        txStartedByVoice_ = keysHeldByVoiceOnly_ && !serverRecordActive_.load(std::memory_order_acquire);
+        if (txStartedByVoice_) {
+            moveVadPreRollToTx();
+            vadSendHoldUntil_ = now + kVadSendHold;
+        }
+    }
     if (availBytes > 0) {
         const std::size_t availSamples = availBytes / sizeof(std::int16_t);
         captureScratch_.resize(availSamples);
@@ -1247,8 +1491,12 @@ void CaptureEngine::tick(const CoreConfig& cfg,
             const float gain = static_cast<float>(std::clamp(cfg.microGain, 0, kMaxMicroGain)) / 100.0f;
 
             BlockLevelStats blockStats{};
+            vadGainDb_ = (gain > 0.0f) ? 20.0f * std::log10(gain) : -100.0f;
             processMicDsp(std::span<std::int16_t>(captureScratch_.data(), readSamples),
                           gain, cfg.microNoiseSuppress, &blockStats);
+            if (vadModeActive_ && !shouldTransmit) {
+                pushVadPreRoll(std::span<const std::int16_t>(captureScratch_.data(), readSamples));
+            }
             if (shouldTransmit) {
                 if (blockStats.prePeakAbs > curTxAccum_.prePeakAbs) {
                     curTxAccum_.prePeakAbs = blockStats.prePeakAbs;
@@ -1274,6 +1522,11 @@ void CaptureEngine::tick(const CoreConfig& cfg,
                 appliedMonitorBitrate_ = curBitrate;
             }
         }
+        const float monitorVolume = static_cast<float>(std::clamp(cfg.soundVolume, 0, 100)) / 100.0f;
+        if (api->ChannelSetAttribute && std::fabs(monitorVolume - monitorAppliedVolume_) > 0.001f) {
+            api->ChannelSetAttribute(monitorBassStream_, BASS_ATTRIB_VOL, monitorVolume);
+            monitorAppliedVolume_ = monitorVolume;
+        }
         while (monitorRing_.popFrame(encodeScratch_.data())) {
             const int encodedLen = monitorEncoder_.encode(encodeScratch_, opusOutBuf_);
             if (encodedLen > 0) {
@@ -1282,13 +1535,64 @@ void CaptureEngine::tick(const CoreConfig& cfg,
                     monitorDecodeBuf_,
                     false);
                 if (decodedSamples > 0) {
+                    const ScopedFlushDenormals noDenormals{};
+                    const std::uint8_t wantFx = monitorVoiceFxDesired_.load(std::memory_order_acquire);
+                    if (wantFx != monitorFxApplied_) {
+                        monitorFx_.configure(wantFx);
+                        if (monitorFxApplied_ == 0u) {
+                            monitorFxNoise_.reset();
+                        }
+                        monitorFxApplied_ = wantFx;
+                    }
+                    const std::span<std::int16_t> monitorPcm(
+                        monitorDecodeBuf_.data(), static_cast<std::size_t>(decodedSamples));
+                    // Listeners clean a noisy voice (always with "Noise suppression on incoming voices",
+                    // and before any effect); do the same so the monitor matches what they hear.
+                    if (monitorFxApplied_ != 0u || cfg.soundNoiseSuppress) {
+                        if (!monitorNoiseRunning_) {
+                            monitorFxNoise_.reset();
+                            monitorNoiseRunning_ = true;
+                        }
+                        monitorFxNoise_.process(monitorPcm);
+                    } else {
+                        monitorNoiseRunning_ = false;
+                    }
+                    if (monitorFxApplied_ != 0u) {
+                        monitorFx_.process(monitorPcm);
+                    }
+                    // Same order as a remote voice: voice effect, then clarity filter + leveler.
+                    processListenerVoiceDsp(monitorListenerDsp_, monitorPcm, cfg.soundFilter, cfg.soundBalancer);
+                    if (cfg.soundLoudGuard) {
+                        if (!monitorLoudGuardRunning_) {
+                            monitorLoudGuard_.reset();
+                            monitorLoudGuardRunning_ = true;
+                        }
+                        monitorLoudGuard_.process(monitorPcm);
+                    } else {
+                        monitorLoudGuardRunning_ = false;
+                    }
+                    const DWORD activeState =
+                        api->ChannelIsActive ? api->ChannelIsActive(monitorBassStream_) : BASS_ACTIVE_PLAYING;
+                    if (activeState == BASS_ACTIVE_STALLED) {
+                        monitorNeedsPrime_ = true; // ran dry: rebuild the cushion before resuming
+                    }
+                    const float queuedMs = measureMonitorQueuedMs();
+                    if (queuedMs > kMonitorMaxQueuedMs) {
+                        // Capture and output clocks drift apart over time: drop a frame rather than
+                        // letting the monitor delay grow.
+                        continue;
+                    }
+                    if (monitorNeedsPrime_) {
+                        static const std::array<std::int16_t, kMonitorPrimeSamples> kPrime{};
+                        api->StreamPutData(monitorBassStream_, kPrime.data(),
+                                           static_cast<DWORD>(kPrime.size() * sizeof(std::int16_t)));
+                        monitorNeedsPrime_ = false;
+                    }
                     api->StreamPutData(
                         monitorBassStream_,
                         monitorDecodeBuf_.data(),
                         static_cast<DWORD>(decodedSamples) * sizeof(std::int16_t));
-                    if (api->ChannelPlay &&
-                        (!api->ChannelIsActive ||
-                         api->ChannelIsActive(monitorBassStream_) != BASS_ACTIVE_PLAYING)) {
+                    if (api->ChannelPlay && activeState != BASS_ACTIVE_PLAYING) {
                         api->ChannelPlay(monitorBassStream_, FALSE);
                     }
                 }
@@ -1304,18 +1608,29 @@ void CaptureEngine::tick(const CoreConfig& cfg,
             txRing_.clear();
         }
         wasTransmitting_ = false;
+        txStartedByVoice_ = false;
         return;
     }
 
     if (!wasTransmitting_) {
-        const bool effectiveToggleMode = allowToggleMode && (cfg.talkMode == TalkMode::Toggle);
+        const char* modeName = "push";
+        if (allowToggleMode && cfg.talkMode == TalkMode::Toggle) {
+            modeName = "toggle";
+        } else if (allowVoiceDetection && cfg.talkMode == TalkMode::VoiceActivation) {
+            modeName = "voice";
+        }
         SVPLUS_LOG_INF_CAT("audio", "Microphone transmission started (mode=%s, trigger=%s)",
-                           effectiveToggleMode ? "toggle" : "push",
-                           anyKeyHeld ? "key" : "server_record");
+                           modeName,
+                           txStartedByVoice_ ? "voice" : (anyKeyHeld ? "key" : "server_record"));
     }
     wasTransmitting_ = true;
     if (!frameCb) {
         txRing_.clear();
+        return;
+    }
+    if (txStartedByVoice_ && now < vadSendHoldUntil_) {
+        // Voice detection pressed the key just now: hold the audio (pre-roll included) until the
+        // server script had time to attach the speaker, so the first words are not dropped.
         return;
     }
 

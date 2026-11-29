@@ -1,4 +1,5 @@
 #include "svplus/client/AudioStream.hpp"
+#include "svplus/client/DenormalGuard.hpp"
 #include "svplus/common/Logger.hpp"
 
 #include <algorithm>
@@ -205,20 +206,10 @@ void processAudioDsp(SpeakerChannel& ch,
     for (auto& sample : pcm) {
         float x = static_cast<float>(sample);
         if (applyFilter) {
-            const float y = x - ch.hpPrevX + 0.9896f * ch.hpPrevY;
-            ch.hpPrevX = x;
-            ch.hpPrevY = y;
-            x = y;
+            x = listenerClarityHighPass(x, ch.hpPrevX, ch.hpPrevY);
         }
         if (applyBalancer) {
-            const float absX = std::fabs(x) / 32768.0f;
-            const float coeff = (absX > ch.env) ? 0.02f : 0.0005f;
-            ch.env += coeff * (absX - ch.env);
-            constexpr float targetRms = 0.25f;
-            const float gain = (ch.env > 0.04f)
-                ? std::clamp(targetRms / (ch.env + 0.05f), 0.5f, 2.8f)
-                : 1.0f;
-            x *= gain;
+            x = listenerLeveler(x, ch.leveler);
         }
         if (targetOccluded || ch.occFilterProgress > 0.0f) {
             if (targetOccluded) {
@@ -244,7 +235,47 @@ void processAudioDsp(SpeakerChannel& ch,
                 ch.occLpState2 = 0.0f;
             }
         }
-        sample = static_cast<std::int16_t>(std::clamp(x, -32767.0f, 32767.0f));
+        sample = static_cast<std::int16_t>(listenerSoftCeiling(x));
+    }
+}
+
+/// "Realistic 3D audio": smooth low-pass towards the cutoff of the current camera/source layout.
+/// The cutoff glides across the frame (decoded frames are up to 120 ms long).
+void processRealistic3dFilter(SpeakerChannel& ch, std::span<std::int16_t> pcm, float targetCutoffHz) noexcept {
+    if (pcm.empty()) {
+        return;
+    }
+    if (!ch.spatialLpActive && targetCutoffHz >= kRealistic3dClearCutoffHz) {
+        ch.spatialCutoffHz = kRealistic3dClearCutoffHz;
+        return;
+    }
+    constexpr float kPi = 3.14159265358979323846f;
+    constexpr float kTwoPiOverFs = (2.0f * kPi) / static_cast<float>(protocol::kFrequency);
+    if (!ch.spatialLpActive) {
+        ch.spatialLp1 = static_cast<float>(pcm.front());
+        ch.spatialLp2 = ch.spatialLp1;
+        ch.spatialLpActive = true;
+    }
+    const float startLog = std::log(ch.spatialCutoffHz);
+    const float endLog = std::log(targetCutoffHz);
+    const float n = static_cast<float>(pcm.size());
+    constexpr std::size_t kCoeffEvery = 32u;
+    float alpha = 1.0f;
+    for (std::size_t i = 0; i < pcm.size(); ++i) {
+        if ((i % kCoeffEvery) == 0u) {
+            const float t = static_cast<float>(i) / n;
+            const float fc = std::exp(startLog + (endLog - startLog) * t);
+            alpha = 1.0f - std::exp(-kTwoPiOverFs * (fc * kOcclusionCascadeScale));
+        }
+        const float x = static_cast<float>(pcm[i]);
+        ch.spatialLp1 += alpha * (x - ch.spatialLp1);
+        ch.spatialLp2 += alpha * (ch.spatialLp1 - ch.spatialLp2);
+        pcm[i] = static_cast<std::int16_t>(std::clamp(ch.spatialLp2, -32767.0f, 32767.0f));
+    }
+    ch.spatialCutoffHz = targetCutoffHz;
+    if (targetCutoffHz >= kRealistic3dClearCutoffHz) {
+        // Back in front and close: the filter is fully open, so drop it.
+        ch.spatialLpActive = false;
     }
 }
 
@@ -490,6 +521,16 @@ AudioStream::SpatialAttenuation AudioStream::computeSpatialAttenuation(
         gain = ratio * std::sqrt(ratio); // ((max - d) / (max - min))^1.5
     }
 
+    // How far behind the camera the source is: 0 up to slightly behind the side, 1 straight behind.
+    float rear = 0.0f;
+    const float fLen = std::sqrt(camFront[0] * camFront[0] + camFront[1] * camFront[1] + camFront[2] * camFront[2]);
+    if (dist > 1e-4f && fLen > 1e-4f) {
+        const float dotFront = (dx * camFront[0] + dy * camFront[1] + dz * camFront[2]) / (dist * fLen);
+        rear = std::clamp((0.1f - dotFront) / 1.1f, 0.0f, 1.0f);
+        rear *= std::clamp(dist / 1.5f, 0.0f, 1.0f); // no muffling for a source on top of the listener
+    }
+    const float distanceRatio = std::clamp(dist / maxDist, 0.0f, 1.0f);
+
     // In GTA SA / RenderWare right-handed camera basis: front=(0,1,0), top=(0,0,1) => front x top = (1,0,0) right.
     const float rx = camFront[1] * camTop[2] - camFront[2] * camTop[1];
     const float ry = camFront[2] * camTop[0] - camFront[0] * camTop[2];
@@ -510,7 +551,18 @@ AudioStream::SpatialAttenuation AudioStream::computeSpatialAttenuation(
         pan *= std::clamp(dist / kPanProximityMeters, 0.0f, 1.0f);
     }
 
-    return {gain, pan};
+    return {gain, pan, rear, distanceRatio};
+}
+
+float AudioStream::realistic3dCutoffHz(const SpatialAttenuation& spatial) noexcept {
+    const float rear = std::clamp(spatial.rear, 0.0f, 1.0f);
+    const float distance = std::clamp(spatial.distanceRatio, 0.0f, 1.0f);
+    const float farCurve = distance * std::sqrt(distance);
+    const float logCutoff =
+        std::log(kRealistic3dClearCutoffHz) +
+        rear * std::log(kRealistic3dRearCutoffHz / kRealistic3dClearCutoffHz) +
+        farCurve * std::log(kRealistic3dFarCutoffHz / kRealistic3dClearCutoffHz);
+    return std::clamp(std::exp(logCutoff), kRealistic3dMinCutoffHz, kRealistic3dClearCutoffHz);
 }
 
 void AudioStream::setPosition(protocol::Vec3f pos) noexcept {
@@ -574,6 +626,9 @@ void mergeTelemetryRecord(SpeakerChannel::UtteranceTelemetry& dst,
         dst.hasAppliedFreq  = true;
     }
     dst.startedFresh = dst.startedFresh && src.startedFresh;
+    dst.guardMaxDb   = (std::max)(dst.guardMaxDb, src.guardMaxDb);
+    dst.nsFrames    += src.nsFrames;
+    dst.nsOnFrames  += src.nsOnFrames;
 }
 
 } // namespace
@@ -588,9 +643,49 @@ void AudioStream::releaseChannelLocked(std::uint16_t speakerId, bool saveTelemet
             mergeTelemetryRecord(pendingTelemetry_[speakerId], it->second->telemetry);
             hasTelemetry_.store(true, std::memory_order_release);
         }
+        parkDenoiserLocked(*it->second, std::chrono::steady_clock::now());
         freeChannelResourcesLocked(*it->second);
     }
     channels_.erase(it);
+}
+
+void AudioStream::parkDenoiserLocked(SpeakerChannel& ch, std::chrono::steady_clock::time_point now) noexcept {
+    if (!ch.effectNoise) {
+        return;
+    }
+    for (auto it = parkedDenoisers_.begin(); it != parkedDenoisers_.end();) {
+        it = ((now - it->second.parkedAt) > kParkedDenoiserMaxAge) ? parkedDenoisers_.erase(it) : std::next(it);
+    }
+    if (parkedDenoisers_.size() >= kMaxParkedDenoisers && parkedDenoisers_.find(ch.playerId) == parkedDenoisers_.end()) {
+        auto oldest = parkedDenoisers_.begin();
+        for (auto it = parkedDenoisers_.begin(); it != parkedDenoisers_.end(); ++it) {
+            if (it->second.parkedAt < oldest->second.parkedAt) {
+                oldest = it;
+            }
+        }
+        parkedDenoisers_.erase(oldest);
+    }
+    try {
+        auto& slot = parkedDenoisers_[ch.playerId];
+        slot.denoiser = std::move(ch.effectNoise);
+        slot.parkedAt = now;
+    } catch (...) {
+        ch.effectNoise.reset();
+    }
+}
+
+std::unique_ptr<AdaptiveVoiceDenoiser> AudioStream::takeParkedDenoiserLocked(
+    std::uint16_t speakerId, std::chrono::steady_clock::time_point now) noexcept {
+    auto it = parkedDenoisers_.find(speakerId);
+    if (it == parkedDenoisers_.end()) {
+        return nullptr;
+    }
+    std::unique_ptr<AdaptiveVoiceDenoiser> denoiser;
+    if ((now - it->second.parkedAt) <= kParkedDenoiserMaxAge) {
+        denoiser = std::move(it->second.denoiser);
+    }
+    parkedDenoisers_.erase(it);
+    return denoiser;
 }
 
 void AudioStream::clearChannels() noexcept {
@@ -603,6 +698,7 @@ void AudioStream::clearChannels() noexcept {
     }
     channels_.clear();
     pendingTelemetry_.clear();
+    parkedDenoisers_.clear();
     activeSpeakersLastSeen_.clear();
     hasActiveSpeakers_.store(false, std::memory_order_release);
 }
@@ -675,7 +771,14 @@ void AudioStream::removeEffect(std::uint32_t effectId) {
     }
 }
 
-SpeakerChannel* AudioStream::ensureChannel(std::uint16_t speakerId) {
+SpeakerChannel* AudioStream::ensureChannel(std::uint16_t speakerId,
+                                           std::uint8_t voiceFxId,
+                                           std::uint8_t streamVoiceFxId,
+                                           bool dx8Enabled,
+                                           bool* outCreated) {
+    if (outCreated) {
+        *outCreated = false;
+    }
     auto it = channels_.find(speakerId);
     if (it != channels_.end()) {
         return it->second.get();
@@ -719,13 +822,61 @@ SpeakerChannel* AudioStream::ensureChannel(std::uint16_t speakerId) {
         return nullptr;
     }
 
+    ch->appliedStreamFx = dx8Enabled;
     rebuildChannelEffects(*ch);
+    applyVoiceFxSettings(*ch, voiceFxId, streamVoiceFxId, dx8Enabled);
     ch->beginPrebuffer();
     ch->telemetry.startedFresh = true;
 
     auto* ptr = ch.get();
     channels_.emplace(speakerId, std::move(ch));
+    if (outCreated) {
+        *outCreated = true;
+    }
     return ptr;
+}
+
+namespace {
+
+// Keeps one voice effect slot (processor + applied preset) in sync with the wanted preset.
+void syncVoiceFxSlot(std::unique_ptr<VoiceFxProcessor>& slot, std::uint8_t& applied, std::uint8_t wanted) {
+    const std::uint8_t sanitized = protocol::IsValidVoiceEffect(wanted) ? wanted : std::uint8_t{0};
+    if (applied == sanitized) {
+        return;
+    }
+    if (sanitized == 0u) {
+        slot.reset();
+    } else {
+        if (!slot) {
+            slot = std::make_unique<VoiceFxProcessor>();
+        }
+        slot->configure(sanitized);
+    }
+    applied = sanitized;
+}
+
+} // namespace
+
+void AudioStream::applyVoiceFxSettings(SpeakerChannel& ch,
+                                       std::uint8_t voiceFxId,
+                                       std::uint8_t streamVoiceFxId,
+                                       bool dx8Enabled) {
+    syncVoiceFxSlot(ch.voiceFx, ch.appliedVoiceFx, voiceFxId);
+    syncVoiceFxSlot(ch.streamVoiceFx, ch.appliedStreamVoiceFx, streamVoiceFxId);
+    if (ch.appliedStreamFx != dx8Enabled) {
+        ch.appliedStreamFx = dx8Enabled;
+        rebuildChannelEffects(ch);
+    }
+}
+
+void AudioStream::pushRadioClick(SpeakerChannel& ch, std::span<const std::int16_t> pcm, const BassApi& bass) noexcept {
+    if (!ch.bassStream || !bass.StreamPutData || pcm.empty()) {
+        return;
+    }
+    bass.StreamPutData(
+        ch.bassStream,
+        pcm.data(),
+        static_cast<DWORD>(pcm.size() * sizeof(std::int16_t)));
 }
 
 void AudioStream::rebuildChannelEffects(SpeakerChannel& ch) {
@@ -738,6 +889,9 @@ void AudioStream::rebuildChannelEffects(SpeakerChannel& ch) {
     }
     ch.effects.clear();
 
+    if (!ch.appliedStreamFx) {
+        return;
+    }
     for (const auto& [eid, spec] : effectSpecs_) {
         (void)eid;
         applyEffectToChannel(ch, spec);
@@ -877,8 +1031,12 @@ void AudioStream::applyParametersToChannel(SpeakerChannel& ch, const BassApi& ba
         }
     }
 
+    const bool realistic3d = (kind_ != StreamKind::Global) && realistic3d_.load(std::memory_order_acquire);
+    const float spatialGain = realistic3d
+        ? cachedSpatial_.gain * (1.0f - (1.0f - kRealistic3dRearGain) * cachedSpatial_.rear)
+        : cachedSpatial_.gain;
     const float finalVol = soundEnabled
-        ? std::clamp(streamVol * masterVolume * ch.playerVolume * cachedSpatial_.gain * ch.occGainFactor, 0.0f, 4.0f)
+        ? std::clamp(streamVol * masterVolume * ch.playerVolume * spatialGain * ch.occGainFactor, 0.0f, 4.0f)
         : 0.0f;
     bass.ChannelSetAttribute(ch.bassStream, BASS_ATTRIB_VOL, finalVol);
     ch.telemetry.lastAppliedVol = finalVol;
@@ -902,7 +1060,8 @@ void AudioStream::applyParametersToChannel(SpeakerChannel& ch, const BassApi& ba
     ch.telemetry.lastAppliedFreq = ch.lastAppliedFreq;
     ch.telemetry.hasAppliedFreq  = ch.hasAppliedFreq;
 
-    const float finalPan = std::clamp(cachedSpatial_.pan + scriptPan, -1.0f, 1.0f);
+    const float spatialPan = realistic3d ? cachedSpatial_.pan * kRealistic3dPanScale : cachedSpatial_.pan;
+    const float finalPan = std::clamp(spatialPan + scriptPan, -1.0f, 1.0f);
     if (!ch.hasAppliedPan) {
         bass.ChannelSetAttribute(ch.bassStream, BASS_ATTRIB_PAN, finalPan);
         ch.lastAppliedPan = finalPan;
@@ -927,6 +1086,7 @@ void AudioStream::decodeAndSubmitStep(SpeakerChannel& ch,
     if (!ch.bassStream || !bass.StreamPutData) {
         return;
     }
+    const ScopedFlushDenormals noDenormals{};
 
     int decoded = 0;
     const bool isPlc = (step.kind == SpeakerJitterBuffer::ActionKind::ConcealPlc);
@@ -988,7 +1148,50 @@ void AudioStream::decodeAndSubmitStep(SpeakerChannel& ch,
         ch.snapOcclusionOnNextDecode = false;
     }
 
+    if (ch.voiceFx || ch.streamVoiceFx || noiseSuppress_.load(std::memory_order_acquire)) {
+        if (!ch.effectNoise) {
+            ch.effectNoise = takeParkedDenoiserLocked(ch.playerId, now);
+            if (ch.effectNoise) {
+                ch.effectNoise->beginUtterance(); // warmed with this speaker's saved noise
+            } else {
+                ch.effectNoise = std::make_unique<AdaptiveVoiceDenoiser>();
+                ch.effectNoise->reset();
+            }
+        }
+        ch.effectNoise->process(pcmSpan); // whole 10 ms frames: constant 10 ms delay
+        const auto frames = static_cast<std::uint32_t>(pcmSpan.size() / AdaptiveVoiceDenoiser::kFrameSamples);
+        ch.telemetry.nsFrames += frames;
+        if (ch.effectNoise->denoising()) {
+            ch.telemetry.nsOnFrames += frames;
+        }
+    } else if (ch.effectNoise) {
+        // Effect removed (or the option turned off) mid-utterance: drop the denoiser and its frame of delay.
+        ch.effectNoise.reset();
+    }
+    if (ch.voiceFx) {
+        ch.voiceFx->process(pcmSpan);
+    }
+    if (ch.streamVoiceFx) {
+        ch.streamVoiceFx->process(pcmSpan);
+    }
     processAudioDsp(ch, pcmSpan, applyFilter, applyBalancer, targetOccluded);
+    if (kind_ != StreamKind::Global && realistic3d_.load(std::memory_order_acquire)) {
+        processRealistic3dFilter(ch, pcmSpan, realistic3dCutoffHz(cachedSpatial_));
+    } else if (ch.spatialLpActive) {
+        ch.spatialLpActive = false;
+        ch.spatialCutoffHz = kRealistic3dClearCutoffHz;
+    }
+    // Last stage before playback: nothing after it can push a voice back above the limit.
+    if (loudGuard_.load(std::memory_order_acquire)) {
+        if (!ch.loudGuardRunning) {
+            ch.loudGuard.reset();
+            ch.loudGuardRunning = true;
+        }
+        ch.loudGuard.process(pcmSpan);
+        ch.telemetry.guardMaxDb = (std::max)(ch.telemetry.guardMaxDb, ch.loudGuard.takeMaxReductionDb());
+    } else {
+        ch.loudGuardRunning = false;
+    }
     ch.appendRecentPcm(pcmSpan);
     bass.StreamPutData(
         ch.bassStream,
@@ -1011,7 +1214,9 @@ void AudioStream::pushVoiceFrame(std::uint16_t speakerId,
                                  bool soundEnabled,
                                  bool playerMuted,
                                  bool applyFilter,
-                                 bool applyBalancer) {
+                                 bool applyBalancer,
+                                 std::uint8_t voiceFxId,
+                                 bool streamFxEnabled) {
     // When sound_enable=0, preserve prior behavior: ignore inbound frames cleanly without HUD presence.
     if (!soundEnabled || opusPayload.empty()) {
         return;
@@ -1030,20 +1235,32 @@ void AudioStream::pushVoiceFrame(std::uint16_t speakerId,
     if (auto existingIt = channels_.find(speakerId);
         existingIt != channels_.end() && existingIt->second &&
         existingIt->second->lastPacketTime.time_since_epoch().count() != 0 &&
-        (now - existingIt->second->lastPacketTime) > std::chrono::milliseconds(250)) {
+        (now - existingIt->second->lastPacketTime) > kUtteranceResumeGap) {
         // Resumed speech after >250 ms silence: free reused BASS handle/FX/decoder and allocate fresh channel.
         releaseChannelLocked(speakerId, true);
     }
 
-    SpeakerChannel* ch = ensureChannel(speakerId);
+    // The listener opt-out drops every stream effect; a stream preset replaces the DX8 effects.
+    const std::uint8_t streamVoiceFxId =
+        streamFxEnabled ? voiceEffect_.load(std::memory_order_acquire) : std::uint8_t{0};
+    const bool dx8Enabled = streamFxEnabled && streamVoiceFxId == 0u;
+    bool createdChannel = false;
+    SpeakerChannel* ch = ensureChannel(speakerId, voiceFxId, streamVoiceFxId, dx8Enabled, &createdChannel);
     if (!ch || !ch->bassStream) {
         return;
+    }
+    const auto& bass = bassApi();
+    if (!createdChannel) {
+        applyVoiceFxSettings(*ch, voiceFxId, streamVoiceFxId, dx8Enabled);
+    } else if (radioClicks_.load(std::memory_order_acquire)) {
+        // Key-up click queued ahead of the first voice frame; the matching squelch tail plays in tickLocked().
+        pushRadioClick(*ch, radioClickStartPcm(), bass);
+        ch->radioClickEndPending = true;
     }
     ch->telemetry.hasActivity = true;
     ++ch->telemetry.pkts;
     hasTelemetry_.store(true, std::memory_order_release);
     ch->playerVolume = std::clamp(playerVolume, 0.0f, 2.0f);
-    const auto& bass = bassApi();
 
     const bool streamOccluded = (kind_ != StreamKind::Global) && latestOccluded_.load(std::memory_order_acquire);
     if (!ch->snapOcclusionOnNextDecode) {
@@ -1141,6 +1358,7 @@ void AudioStream::tickLocked(const float resolvedPos[3],
         auto& ch = it->second;
         if (!ch || (now - ch->lastPacketTime) > kSpeakerChannelIdleFree) {
             if (ch) {
+                parkDenoiserLocked(*ch, now);
                 freeChannelResourcesLocked(*ch);
             }
             pendingTelemetry_.erase(it->first);
@@ -1155,6 +1373,17 @@ void AudioStream::tickLocked(const float resolvedPos[3],
             (void)advanceChannelOcclusionGain(*ch, streamOccluded, now);
         }
         const bool muted = isSpeakerMuted ? isSpeakerMuted(it->first, mutedCtx) : false;
+        if (ch->radioClickEndPending &&
+            ch->lastPacketTime.time_since_epoch().count() != 0 &&
+            (now - ch->lastPacketTime) > kUtteranceResumeGap) {
+            ch->radioClickEndPending = false;
+            if (!muted && soundEnabled && radioClicks_.load(std::memory_order_acquire)) {
+                pushRadioClick(*ch, radioClickEndPcm(), bass);
+                if (bass.ChannelPlay) {
+                    bass.ChannelPlay(ch->bassStream, FALSE);
+                }
+            }
+        }
         if (!muted && soundEnabled) {
             ch->jitter.drainTimedOut(now, [&](const SpeakerJitterBuffer::OutputStep& step) {
                 decodeAndSubmitStep(*ch, step, bass, applyFilter, applyBalancer, streamOccluded, now);
@@ -1257,6 +1486,9 @@ bool AudioStream::takeSpeakerTelemetry(std::uint16_t speakerId,
     outStats.lastAppliedFreq = merged.lastAppliedFreq;
     outStats.hasAppliedFreq  = merged.hasAppliedFreq;
     outStats.startedFresh    = merged.startedFresh;
+    outStats.guardMaxDb      = merged.guardMaxDb;
+    outStats.nsFrames        = merged.nsFrames;
+    outStats.nsOnFrames      = merged.nsOnFrames;
     outStats.hasActivity     = true;
     if (outStreamName) {
         outStreamName->assign(name_);

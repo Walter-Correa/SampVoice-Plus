@@ -37,7 +37,6 @@ By default (`sampvoice.port = 0`), the OS picks a random UDP port every restart.
     "legacy_color_format": false,
     "voice_status": true,
     "nearby_list": true,
-    "allow_toggle_mode": true,
     "voice_occlusion": true
   }
 }
@@ -52,7 +51,6 @@ sampvoice.updaterate 30
 sampvoice.legacy_color_format 0
 sampvoice.voice_status 1
 sampvoice.nearby_list 1
-sampvoice.allow_toggle_mode 1
 sampvoice.voice_occlusion 1
 ```
 
@@ -109,7 +107,14 @@ See the **[Server Configuration Reference](getting-started.md#server-configurati
 ## 4. Keys, Talk Modes & Android `B` Key
 
 * **Push-to-Talk vs Toggle:** Switch under **`F11` → Microphone → Talk mode**. Toggle resets automatically on disconnect and, since `1.5.0`, whenever you open chat, a dialog, or the pause menu, or alt-tab.
-* **"Toggle" Is Grayed Out / Disabled:** The connected server configured `sampvoice.allow_toggle_mode = 0` (`false` in `config.json`) to enforce Push-to-Talk on desktop Plus `1.2.0+` clients. Your saved preference in `sampvoice.ini` is **not** modified and returns automatically on servers that allow Toggle. *(Android launchers built on the SampVoice Plus SDK honor this flag; legacy `v11` Android launchers and older clients cannot be restricted by it, so server scripts can cap forgotten holds with `OnPlayerActivationKeyPress` + timed `SvMutePlayerEnable`.)*
+* **Voice Detection (`1.6.0+`):**
+  * *It is grayed out:* the server has not allowed voice detection for you (servers grant it per player with `SvSetPlayerTalkModes`); push-to-talk is used meanwhile and your choice is kept.
+  * *Which key does what on this server?* **`F11` → Microphone → Your voice keys on this server** shows each key the server gave you and, after you use it, every channel it opened (one row per channel).
+  * *Words get cut or the microphone does not open:* raise **Detection sensitivity**, check the microphone level bar, and make sure the status beside **Key held while you speak** does not say the server has no voice key.
+  * *Noise, music or game sound opens the microphone:* lower the sensitivity, keep `Noise suppression` on, and use headphones.
+  * *Nothing is transmitted although "Voice detected" shows:* the chosen key may not be the one the server's script expects; pick another key from the list (or *Automatic*). Voice detection is paused while chat, a dialog or the pause menu is open.
+  * The client log shows `Microphone transmission started (mode=voice, trigger=voice)` and key transitions with `reason=voice_detection`.
+* **"Toggle" Is Grayed Out / Disabled:** The server has not allowed toggle for you: since `1.6.0` servers grant toggle and voice detection per player with `SvSetPlayerTalkModes` (push-to-talk only by default; older Plus servers used `sampvoice.allow_toggle_mode`). Your saved preference in `sampvoice.ini` is **not** modified and returns automatically where it is allowed. *(Android launchers built on the SampVoice Plus SDK follow the same permission; legacy `v11` Android launchers and older clients cannot be restricted by it, so server scripts can cap forgotten holds with `OnPlayerActivationKeyPress` + timed `SvMutePlayerEnable`.)*
 * **Menu Hotkey Conflict:** If the server binds `F11` (`0x7A`), SampVoice Plus ignores that key for transmission and shows a conflict banner so you can rebind your menu hotkey under **`F11` → General**.
 * **Typing in Chat or Dialogs:** Voice PTT keys and the menu hotkey are paused while SA-MP chat, dialogs (`0.3.7-R1`–`0.3.DL-R1`), or the pause menu are open.
 * **Android Players Hear Others, Show Mic Active, Cannot Speak (`0x42` / `B`):**
@@ -125,9 +130,14 @@ See the **[Server Configuration Reference](getting-started.md#server-configurati
   * Verify **Enable incoming sound**, **Master volume**, **Proximity voice volume**, **Global channels**, and the player's individual `%` mix / Block toggle in **`F11` → Players**.
   * Check the banner for *"listening is disabled by the server"* (`SvDisableListener`).
 * **Radio Streams (`PlayAudioStreamForPlayer`) Sound Mono/Quiet?** Not with SampVoice Plus — it preserves SA-MP's global stereo audio configuration intact.
+* **A Loud Player Sounds Quieter Than Before (`1.6.0+`):** **Loud voice protection** (`F11` → Audio, on by default) holds shouting, clipping microphones and loud music near the level of loud speech. `Speaker ended` lines in the client log show how much it reduced that player (`loudGuard=-7.5dB`; `-0.0dB` means untouched). Turn it off there if you prefer the raw level.
+* **Voices Behind Me Sound Muffled (`1.6.0+`):** That is **Realistic 3D audio** (`F11` → Audio, off by default), made for headphones; turn it off for the classic flat sound.
 * **Wrong Stream Tag Colors on Migrated Scripts:** Enable `sampvoice.legacy_color_format 1` (`"legacy_color_format": true` in `config.json`) if your existing gamemode passes colors as `0xAARRGGBB` instead of `0xRRGGBBAA`.
 * **Adjusting 3D Overhead Icons:** Open **`F11` → General** to toggle **Show 3D overhead icons**, adjust **Overhead icon background opacity**, or adjust **Overhead Icon Height** (`0–60 px`).
-* **Client Log & Config Folder:** Saved under `Documents\GTA San Andreas User Files\SAMP\sampvoice\` (`sampvoice.ini` and `sampvoice_plus_v<version>_log.txt`; crash/error archives keep only the 10 newest `[ERROR]` logs; line 1 logs the loaded `sampvoice.asi` SHA-256).
+* **Client Log & Config Folder:** Saved under `Documents\GTA San Andreas User Files\SAMP\sampvoice\` (`sampvoice.ini` and `sampvoice_plus_v<version>_log.txt`; line 1 logs the loaded `sampvoice.asi` SHA-256). Since `1.6.0`, a session log becomes an `[ERROR] ...` archive only when it recorded an error (the 10 newest are kept), so an `[ERROR]` file always has an `[ERR:...]` line to look for; a session that ended without closing its log and recorded no error is simply replaced.
+* **Game Froze (`1.6.0+`):** The log says `Game not responding for 5 s` (warning) and `Game frozen for 30 s` (error) with `game thread at <module>+0x<offset>` and an approximate call stack: the module tells which mod or file froze the game (`gta_sa.exe`, `samp.dll`, a `.asi`/`.cleo` plugin, a graphics mod...). Include the log when reporting it. `Game responding again after N s` means it recovered.
+* **Other Players Sound Noisy (hiss, fan, hum):** Keep **`F11` → Audio → Noise suppression on incoming voices** on (default since `1.6.0`): it cleans voices that carry background noise from their first words and leaves clean ones untouched. `Speaker ended` lines show `denoise=100%` for a voice that was cleaned the whole time, `0%` (or a small share) for a clean voice, and `off` when the option is off.
+* **Clicks or Crackle on Voices With the Audio Leveler On (Plus before `1.6.0`):** the old leveler jumped in gain and could clip loud voices, on other players and on **"Listen to my microphone"**; update the client. Since `1.6.0` the leveler glides and never clips.
 
 ---
 
@@ -144,7 +154,7 @@ When the listener HUD shows an active speaker name (`Speaker started: ...`) yet 
 
 * **Sender TX telemetry (`Microphone transmission stopped` / mobile `TX ended:`):**
   * `pre peak=-inf rms=-inf`: no signal arrived from the capture device — check microphone permission, OS/hardware mute, device selection, or whether the mobile launcher's legacy native `VOICE CHAT` option is still open alongside SampVoice Plus.
-  * `pre` shows normal dBFS (`>-50 dB`) while `post` is `-inf` (or extremely low): the noise gate suppressed quiet speech (`micro_noise_suppress`), or `micro_gain` is `0%`.
+  * `pre` shows normal dBFS (`>-50 dB`) while `post` is `-inf` (or extremely low): noise suppression removed the input (`micro_noise_suppress`; RNNoise since `1.6.0` treats steady hiss or a very quiet voice as noise), or `micro_gain` is `0%`.
   * `encErr > 0` or `frames == 0`: capture frames failed to encode or flush before transmission ended.
 * **Listener RX telemetry (`Speaker ended: [id] name (stream=..., pkts=..., dec=..., decErr=..., plc=..., stalls=..., flush=..., peak=..., rms=..., played=yes|no, vol=..., freq=..., fresh=yes|no)`):**
   * `pkts == 0` while sender has `frames > 0`: packets were not decoded locally (speaker muted/blocked on client, `sound_enable = 0`, or server forwarding/UDP drop).
@@ -152,6 +162,30 @@ When the listener HUD shows an active speaker name (`Speaker started: ...`) yet 
   * `dec > 0` with audible `peak`/`rms` and `played=no`: BASS never started or stayed stalled (verify audio initialization / BASS errors in logs).
   * `stalls > 0` / `flush > 0` or `freq != 48000`: indicates mid-speech buffer underruns (`stalls`), `> 800 ms` backlog flushes (`flush`), or active catch-up resampling (`freq`); `fresh=yes|no` confirms whether the utterance started on a newly created BASS channel.
   * `played=yes` and `vol=0.00`: attenuated to silence on the listener (`sound_volume = 0`, channel `local_volume`/`global_volume = 0`, per-player volume `0%`, `SvStreamSetListenerVolume`, or a positional stream with `0` gain/out of range).
+
+### The voice effect list in `F11` → Microphone is disabled
+* *"This server does not offer voice effects."*: the server runs SampVoice Plus older than `1.6.0` (or is not Plus).
+* *"You do not have permission to apply effects to your voice on this server yet."*: the server has not called `SvSetPlayerVoiceEffectsAllowed` for you (VIP, admin, event... it is up to each server).
+* *"The server applied the ... effect to your voice."*: a script forced (and locked) an effect, for example a gas mask; it ends when the script releases it.
+* Grayed-out entries are effects the server has not unlocked for you (`mask`).
+
+### My voice effect went back to "None"
+That is expected in two cases: the choice lasts for the current session only (it is never saved, so every connection starts with *None*), and the server resets it the moment it blocks that effect or all effects (for example when a VIP permission ends). Pick it again when the server allows it.
+
+### Other players do not hear my voice effect
+Only Plus `1.6.0+` listeners (PC `sampvoice.asi` and launchers built on the Android SDK `1.6.0`) apply player voice effects; older clients hear your normal voice. Players who enabled *"Disable voice effects on other players"* also hear you normally. Use `"Listen to my microphone"` to check what the effect sounds like.
+
+### A voice effect makes the speaker's background noise louder
+Since `1.6.0`, Plus `1.6.0+` listeners clean background noise (hiss, fans, hum) from a voice before applying a player effect or stream preset, whenever that voice carries noise. The cleanup engages within the first moments of a transmission and, if noise starts in the middle of a long transmission, within about `3 s`. Very loud or irregular noise (traffic, music, people talking) cannot be removed completely; the speaker can also enable `Noise suppression` on their own client.
+
+### A channel effect is not heard on Android or older clients
+Stream voice effect presets (`SvStreamSetVoiceEffect`) need Plus `1.6.0+` listeners (PC `sampvoice.asi`, or launchers built on the Android SDK `1.6.0`). Older clients, including Android launchers still on the legacy `3.x` voice, only hear the stream's DX8 effects: attach a DX8 filter as well (for example `SvEffectCreateParameq` on a radio channel) so they get an effect too. Plus `1.6.0+` listeners hear the preset instead of the DX8 filter.
+
+### My voice sounds quiet in "Listen to my microphone"
+Since `1.6.0` the self-test uses the same `Audio leveler`, `Speech clarity filter`, and `Master volume` as other players' voices (Audio tab). With the leveler on, raising the microphone gain changes the loudness only a little: the leveler brings speech to the same target level for everyone. Check `Master volume` and the Windows volume of your headset.
+
+### Some voice or channel effect is annoying
+Enable `F11` → **Microphone** → *"Disable voice effects on other players"* (`disable_others_voice_effects = 1`): everyone is heard without player voice effects and without the server's channel effects (voice effect presets and DX8). Radio clicks, volume, panning, and occlusion stay.
 
 ### Players with older clients don't see live names, colors, or icons
 * **Stream icons (`SvStreamSetIcon`):** require **SampVoice Plus `1.0.0+`** on the player's PC (`v11` and Android clients keep the default speaker sprite).

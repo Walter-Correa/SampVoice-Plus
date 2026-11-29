@@ -2,6 +2,8 @@
 
 #include "svplus/client/Platform.hpp"
 #include "svplus/client/VoiceCodec.hpp"
+#include "svplus/client/NoiseSuppressor.hpp"
+#include "svplus/client/VoiceEffects.hpp"
 #include "svplus/common/Protocol.hpp"
 
 #include <array>
@@ -33,9 +35,24 @@ inline constexpr auto  kOcclusionStaleAfter        = std::chrono::milliseconds(5
 inline constexpr std::size_t kMaxOcclusionChecksPerFrame = 8u;
 inline constexpr std::uint8_t kOcclusionHysteresisCount  = 2u;
 
+// "Realistic 3D audio" (headphones) tuning constants
+inline constexpr float kRealistic3dClearCutoffHz = 16000.0f; // filter bypassed at/above this cutoff
+inline constexpr float kRealistic3dRearCutoffHz  = 3200.0f;  // source straight behind the camera
+inline constexpr float kRealistic3dFarCutoffHz   = 5000.0f;  // source at the stream's maximum distance
+inline constexpr float kRealistic3dMinCutoffHz   = 2200.0f;
+inline constexpr float kRealistic3dRearGain      = 0.80f;    // about -2 dB straight behind
+inline constexpr float kRealistic3dPanScale      = 1.5f;     // spatial pan up to 0.75 instead of 0.5
+
 // Active-speaker HUD/overhead hold vs BASS channel/decoder idle free timeouts
 inline constexpr auto kSpeakerDisplayHold     = std::chrono::milliseconds(1000);
 inline constexpr auto kSpeakerChannelIdleFree = std::chrono::milliseconds(5000);
+// A speaker's incoming-voice denoiser outlives their channel for this long, so the next utterance
+// starts with RNNoise warmed by that microphone's saved background noise (clean from the first word).
+inline constexpr auto        kParkedDenoiserMaxAge   = std::chrono::minutes(10);
+inline constexpr std::size_t kMaxParkedDenoisers     = 32;
+
+// Silence gap that starts a new utterance (fresh channel) and triggers the radio end click
+inline constexpr auto kUtteranceResumeGap     = std::chrono::milliseconds(250);
 
 // Backlog catch-up & burst flush tuning constants
 inline constexpr float         kQueueCatchUpHighMs      = 300.0f;  // >300 ms queued -> speed up playback +6%
@@ -169,7 +186,7 @@ struct SpeakerChannel {
     // Persistent DSP state across packets (eliminates inter-frame high-pass / AGC clicks)
     float hpPrevX{0.0f};
     float hpPrevY{0.0f};
-    float env{0.0f};
+    ListenerLevelerState leveler{};
 
     // Per-channel wall-occlusion low-pass filter & gain transition state
     float occLpState1{0.0f};
@@ -186,6 +203,29 @@ struct SpeakerChannel {
 
     // Per-player client volume multiplier (0.0 .. 2.0, default 1.0)
     float playerVolume{1.0f};
+
+    // Player voice effect, then the stream's voice effect preset (own DSP on decoded PCM),
+    // and stream DX8 effect gating
+    std::unique_ptr<VoiceFxProcessor> voiceFx{};
+    std::uint8_t                      appliedVoiceFx{0};
+    std::unique_ptr<VoiceFxProcessor> streamVoiceFx{};
+    std::uint8_t                      appliedStreamVoiceFx{0};
+    // RNNoise before the effects, while "Noise suppression on incoming voices" is on or a voice effect
+    // is active, and only when the incoming voice carries background noise (older clients and Android
+    // send unfiltered audio), so neither the listener nor an effect gets that noise.
+    std::unique_ptr<AdaptiveVoiceDenoiser> effectNoise{};
+    bool                              appliedStreamFx{true};
+
+    // Radio transmission end click still owed for the current utterance
+    bool radioClickEndPending{false};
+
+    // "Realistic 3D audio" low-pass (two cascaded 1st-order sections) and "Loud voice protection"
+    float          spatialLp1{0.0f};
+    float          spatialLp2{0.0f};
+    float          spatialCutoffHz{kRealistic3dClearCutoffHz};
+    bool           spatialLpActive{false};
+    LoudVoiceGuard loudGuard{};
+    bool           loudGuardRunning{false};
 
     // Backlog catch-up & burst flush state
     bool                      catchUpActive{false};
@@ -213,6 +253,9 @@ struct SpeakerChannel {
         bool          hasAppliedFreq{false};
         bool          startedFresh{false};
         bool          hasActivity{false};
+        float         guardMaxDb{0.0f}; // largest loud voice protection gain reduction
+        std::uint32_t nsFrames{0};      // 10 ms frames through the incoming-voice denoiser
+        std::uint32_t nsOnFrames{0};    // ... of which denoised (not passed through)
     };
     UtteranceTelemetry telemetry{};
 
@@ -344,6 +387,9 @@ public:
     void addOrUpdateEffect(const StreamEffectSpec& spec);
     void removeEffect(std::uint32_t effectId);
 
+    /// voiceFxId is the speaker's player voice effect (0 = none). streamFxEnabled false (listener
+    /// opted out of voice effects) skips this stream's voice effect preset and DX8 effects.
+    /// A stream voice effect preset replaces the stream's DX8 effects. Blocked speakers are never decoded.
     void pushVoiceFrame(std::uint16_t speakerId,
                         std::uint32_t seq,
                         std::span<const std::uint8_t> opusPayload,
@@ -352,7 +398,26 @@ public:
                         bool soundEnabled,
                         bool playerMuted,
                         bool applyFilter,
-                        bool applyBalancer);
+                        bool applyBalancer,
+                        std::uint8_t voiceFxId = 0,
+                        bool streamFxEnabled = true);
+
+    /// Listener options read on the audio thread: "Loud voice protection", "Realistic 3D audio" and
+    /// "Noise suppression on incoming voices".
+    void setListenerOptions(bool loudGuard, bool realistic3d, bool noiseSuppress) noexcept {
+        loudGuard_.store(loudGuard, std::memory_order_release);
+        realistic3d_.store(realistic3d, std::memory_order_release);
+        noiseSuppress_.store(noiseSuppress, std::memory_order_release);
+    }
+
+    void setRadioClicks(bool enabled) noexcept { radioClicks_.store(enabled, std::memory_order_release); }
+    [[nodiscard]] bool radioClicks() const noexcept { return radioClicks_.load(std::memory_order_acquire); }
+
+    /// Voice effect preset (protocol::VoiceEffectId) for every voice on this stream; 0 = none.
+    void setVoiceEffect(std::uint8_t effect) noexcept {
+        voiceEffect_.store(protocol::IsValidVoiceEffect(effect) ? effect : std::uint8_t{0}, std::memory_order_release);
+    }
+    [[nodiscard]] std::uint8_t voiceEffect() const noexcept { return voiceEffect_.load(std::memory_order_acquire); }
 
     void resetSpeaker(std::uint16_t speakerId) noexcept;
 
@@ -400,7 +465,12 @@ public:
     struct SpatialAttenuation {
         float gain{1.0f};
         float pan{0.0f};
+        float rear{0.0f};          // 0 = in front of / beside the camera, 1 = straight behind
+        float distanceRatio{0.0f}; // distance / stream distance (0 .. 1)
     };
+
+    /// "Realistic 3D audio" low-pass cutoff for a spatial result (kRealistic3dClearCutoffHz = no filter).
+    [[nodiscard]] static float realistic3dCutoffHz(const SpatialAttenuation& spatial) noexcept;
 
     [[nodiscard]] static SpatialAttenuation computeSpatialAttenuation(
         StreamKind kind,
@@ -430,6 +500,9 @@ public:
         bool          hasAppliedFreq{false};
         bool          startedFresh{false};
         bool          hasActivity{false};
+        float         guardMaxDb{0.0f};
+        std::uint32_t nsFrames{0};
+        std::uint32_t nsOnFrames{0};
     };
     bool takeSpeakerTelemetry(std::uint16_t speakerId,
                               SpeakerTelemetrySnapshot& outStats,
@@ -459,7 +532,16 @@ private:
     void collectActiveSpeakersLocked(std::vector<std::uint16_t>& outSpeakers) const;
     void freeChannelResourcesLocked(SpeakerChannel& ch) noexcept;
     void releaseChannelLocked(std::uint16_t speakerId, bool saveTelemetry) noexcept;
-    SpeakerChannel* ensureChannel(std::uint16_t speakerId);
+    void parkDenoiserLocked(SpeakerChannel& ch, std::chrono::steady_clock::time_point now) noexcept;
+    [[nodiscard]] std::unique_ptr<AdaptiveVoiceDenoiser> takeParkedDenoiserLocked(
+        std::uint16_t speakerId, std::chrono::steady_clock::time_point now) noexcept;
+    SpeakerChannel* ensureChannel(std::uint16_t speakerId,
+                                  std::uint8_t voiceFxId,
+                                  std::uint8_t streamVoiceFxId,
+                                  bool dx8Enabled,
+                                  bool* outCreated = nullptr);
+    void applyVoiceFxSettings(SpeakerChannel& ch, std::uint8_t voiceFxId, std::uint8_t streamVoiceFxId, bool dx8Enabled);
+    void pushRadioClick(SpeakerChannel& ch, std::span<const std::int16_t> pcm, const BassApi& bass) noexcept;
     void decodeAndSubmitStep(SpeakerChannel& ch,
                              const SpeakerJitterBuffer::OutputStep& step,
                              const BassApi& bass,
@@ -492,12 +574,22 @@ private:
     std::atomic<bool>  latestOccluded_{false};
     std::atomic<bool>  hasActiveSpeakers_{false};
     std::atomic<bool>  hasTelemetry_{false};
+    std::atomic<bool>  radioClicks_{false};
+    std::atomic<std::uint8_t> voiceEffect_{0};
+    std::atomic<bool>  loudGuard_{true};
+    std::atomic<bool>  realistic3d_{false};
+    std::atomic<bool>  noiseSuppress_{true};
     std::atomic<std::atomic<std::uint64_t>*> dropCounter_{nullptr};
 
     std::unordered_map<std::uint32_t, StreamParameterState> params_{};
     std::unordered_map<std::uint32_t, StreamEffectSpec>     effectSpecs_{};
     std::unordered_map<std::uint16_t, std::unique_ptr<SpeakerChannel>> channels_{};
     std::unordered_map<std::uint16_t, SpeakerChannel::UtteranceTelemetry> pendingTelemetry_{};
+    struct ParkedDenoiser {
+        std::unique_ptr<AdaptiveVoiceDenoiser> denoiser{};
+        std::chrono::steady_clock::time_point  parkedAt{};
+    };
+    std::unordered_map<std::uint16_t, ParkedDenoiser> parkedDenoisers_{};
     std::unordered_map<std::uint16_t, std::chrono::steady_clock::time_point> activeSpeakersLastSeen_{};
     std::array<std::int16_t, 5760> decodeBuf_{};
     std::chrono::steady_clock::time_point lastInvalidInputWarn_{};

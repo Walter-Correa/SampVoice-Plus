@@ -14,7 +14,7 @@ This guide covers installing **SampVoice Plus** on your Windows GTA San Andreas 
 
 **SampVoice Plus** requires an existing SA-MP client (`samp.dll` + `bass.dll`, from [sa-mp.mp/downloads](https://www.sa-mp.mp/downloads/) or the [open.mp launcher](https://open.mp/downloads/launcher)) plus an ASI Loader. Download **`SampVoice-Plus-Client-Installer.zip`** and choose one of the two methods (each folder also contains translated `Instructions/` in all 15 languages):
 
-1. **Guided Installer (`Installer/SampVoice-Plus-Setup.exe`):** 15-language setup wizard that detects your GTA San Andreas directory, checks SA-MP, installs `sampvoice.asi` (plus Ultimate ASI Loader `dinput8.dll` if no ASI Loader is present), and backs up any existing legacy SampVoice installation cleanly so uninstalling Plus restores it. Reinstalling or updating SA-MP later leaves SampVoice Plus working.
+1. **Guided Installer (`Installer/SampVoice-Plus-Setup.exe`):** 15-language setup wizard that detects your GTA San Andreas directory, checks SA-MP, installs `sampvoice.asi` (plus Ultimate ASI Loader `dinput8.dll` if no ASI Loader is present), and backs up any existing legacy SampVoice installation cleanly so uninstalling Plus restores it. `Next` stays disabled until the chosen folder has `gta_sa.exe` and SA-MP; if GTA is there but SA-MP is missing, the folder page shows the SA-MP and open.mp launcher download links. **Ready to Install** lists every file that will be installed, backed up, or removed before anything is touched. Reinstalling or updating SA-MP later leaves SampVoice Plus working.
 2. **Manual Install (`Manual Install/sampvoice.asi`):** If you already have an ASI Loader (`dinput8.dll`, Silent's ASI Loader, or CLEO), copy **only `sampvoice.asi`** directly into your GTA San Andreas **root folder** (next to `gta_sa.exe`, **not** inside `scripts\`):
    ```text
    [GTA San Andreas Root]/
@@ -74,7 +74,6 @@ open.mp loads `components/sampvoice.dll` (or `.so`) automatically. Add the `"sam
     "legacy_color_format": false,
     "voice_status": true,
     "nearby_list": true,
-    "allow_toggle_mode": true,
     "voice_occlusion": true
   }
 }
@@ -95,7 +94,6 @@ sampvoice.updaterate 30
 sampvoice.legacy_color_format 0
 sampvoice.voice_status 1
 sampvoice.nearby_list 1
-sampvoice.allow_toggle_mode 1
 sampvoice.voice_occlusion 1
 ```
 
@@ -110,7 +108,7 @@ sampvoice.voice_occlusion 1
 | `sampvoice.legacy_color_format` | `0` (`false`) | `0` / `1` | Keeps standard `0xRRGGBBAA` Pawn colors when `0`. Set `1` if migrating scripts that pass legacy `0xAARRGGBB` stream colors. |
 | `sampvoice.voice_status` | `1` (`true`) | `0` / `1` | Shows "No mic" / "Can't hear" indicators to Plus clients in the `F11` Players tab and above heads (`0` disables broadcasting). |
 | `sampvoice.nearby_list` | `1` (`true`) | `0` / `1` | Enables the **All / Nearby** filter inside the player's `F11` Players tab (`0` hides the Nearby filter). |
-| `sampvoice.allow_toggle_mode` | `1` (`true`) | `0` / `1` | Allows **PC SampVoice Plus `1.2.0+`** clients to use **Toggle** talk mode. Setting `0` enforces **Push-to-Talk** without changing the player's saved file *(Android launchers built on the SampVoice Plus SDK honor this flag; legacy `v11` Android launchers and older clients cannot be restricted by it, so scripts can cap long holds with `OnPlayerActivationKeyPress` + timed `SvMutePlayerEnable`)*. |
+| ~~`sampvoice.allow_toggle_mode`~~ | — | — | **Removed in `1.6.0`.** Toggle and voice detection are granted per player with `SvSetPlayerTalkModes(playerid, modes)` (push-to-talk only by default); an old line in the config only logs a warning. Legacy `v11` clients and legacy Android launchers cannot be restricted either way, so scripts can still cap long holds with `OnPlayerActivationKeyPress` + timed `SvMutePlayerEnable`. |
 | `sampvoice.voice_occlusion` | `1` (`true`) | `0` / `1` | Muffles positional streams behind solid buildings/walls on **SampVoice Plus `1.2.0+`** clients (global streams like radios and chain-link fences remain clear; set `0` to keep unmuffled audio everywhere). |
 
 ---
@@ -132,7 +130,7 @@ The pre-compiled **`filterscripts/FS_SampVoicePlus_Demo.amx`** is included **rea
 * **open.mp (`config.json`):** add `"filterscripts/FS_SampVoicePlus_Demo"` under `"pawn"` -> `"side_scripts"`.
 * **Runtime RCON:** run `loadfs FS_SampVoicePlus_Demo`.
 
-Once loaded, type **`/voice`** or **`/voip`** in-game to test proximity chat, faction radio channels, 1-on-1 phone calls, megaphones, vehicle intercoms, movable point speaker boxes, object audio, key-to-stream bindings, channel priority with per-channel ducking, megaphone distortion presets, parameter fading, all 9 DX8 filters, privacy mutes, stream inspection, the RCON admin server statistics dashboard, and live callback feeds without disturbing your existing gamemode.
+Once loaded, type **`/voice`** or **`/voip`** in-game to test proximity chat, faction radio channels, 1-on-1 phone calls, megaphones, vehicle intercoms, movable point speaker boxes, object audio, key-to-stream bindings, channel priority with per-channel ducking, megaphone distortion presets, player voice effects (permission, unlock tiers, locked effects), stream voice effect presets, radio clicks, parameter fading, all 9 DX8 filters, privacy mutes, stream inspection, the RCON admin server statistics dashboard, and live callback feeds without disturbing your existing gamemode.
 
 ---
 

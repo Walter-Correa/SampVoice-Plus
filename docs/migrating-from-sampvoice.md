@@ -94,7 +94,7 @@ Players using **SampVoice Plus (`sampvoice.asi`)** automatically benefit as soon
 
 ### Level 2 — Server Config Options Only (`server.cfg` / `config.json`)
 No Pawn edits needed; adjust behavior globally in config (see [Server Configuration Reference](getting-started.md#server-configuration-reference)):
-* **`sampvoice.allow_toggle_mode` (`1` -> `0`)** *(Plus `1.2.0+`)*: enforces Push-to-Talk in the client menu without overwriting the player's saved preference.
+* **Talk modes per player (`SvSetPlayerTalkModes`)** *(Plus `1.6.0+`; replaces `sampvoice.allow_toggle_mode` of `1.2.0`–`1.5.x`)*: push-to-talk only by default; grant toggle and voice detection to the players you choose without overwriting their saved preference.
 * **`sampvoice.voice_occlusion` (`1` -> `0`)** *(Plus `1.2.0+`)*: turn wall muffling off if you prefer clear audio through buildings.
 * **`sampvoice.voice_status` / `sampvoice.nearby_list`** *(Plus `1.1.0+`)*: control live no-mic/cannot-hear indicators and the Nearby player list filter.
 

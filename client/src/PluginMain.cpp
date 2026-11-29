@@ -4,6 +4,7 @@
 #include "svplus/client/CaptureEngine.hpp"
 #include "svplus/client/PlaybackEngine.hpp"
 #include "config/ClientConfig.hpp"
+#include "diag/FreezeWatchdog.hpp"
 #include "diag/ModDiagnostics.hpp"
 #include "svplus/client/VoiceClient.hpp"
 #include "platform/Win32Platform.hpp"
@@ -454,6 +455,8 @@ void audioThreadProc() {
     while (g_audioRunning.load(std::memory_order_acquire) &&
            !isProcessShuttingDown()) {
         (void)audio::BassLoader::instance().pollReady();
+        diag::pollFreezeWatchdog();
+        voice.setGameResponding(diag::isGameResponding());
 
         auto cfg = rt.configSnapshot.load(std::memory_order_acquire);
         if (cfg) {
@@ -468,7 +471,7 @@ void audioThreadProc() {
                 ? "focus_lost"
                 : (uiKind == 2u ? "menu_open" : (uiKind == 1u ? "samp_input" : nullptr));
 
-            capture.tick(*cfg, blocked, blockReason, voice.isAllowToggleMode());
+            capture.tick(*cfg, blocked, blockReason, voice.isAllowToggleMode(), voice.isAllowVoiceDetection());
             const bool nowMicAvailable = cfg->microEnable && capture.hasMicrophone();
             if (nowMicAvailable != lastMicAvailable) {
                 lastMicAvailable = nowMicAvailable;
@@ -509,10 +512,11 @@ void audioThreadProc() {
     capture.shutdown();
 }
 
-void onRenderFrame(IDirect3DDevice9*, HWND, const ui::UiTextures& textures) {
+void onRenderFrame(IDirect3DDevice9*, HWND gameWindow, const ui::UiTextures& textures) {
     if (isProcessShuttingDown()) {
         return;
     }
+    diag::noteGameFrame(gameWindow);
 
     auto& rt       = runtime();
     auto& bridge   = samp::SampBridge::instance();
@@ -549,6 +553,8 @@ void onRenderFrame(IDirect3DDevice9*, HWND, const ui::UiTextures& textures) {
             rt.activeServerEndpoint = epKey;
             rt.activeServerHostname = srvName;
             playback.setCurrentServerEndpoint(epKey);
+            // Voice effects are per session: every connection starts with no effect.
+            net::VoiceClient::instance().setDesiredVoiceEffect(0u);
             ++rt.uiConfig.muteGeneration;
             ++rt.uiConfig.volumeGeneration;
             serverStateChanged = true;
@@ -566,6 +572,7 @@ void onRenderFrame(IDirect3DDevice9*, HWND, const ui::UiTextures& textures) {
         rt.activeServerEndpoint.clear();
         rt.activeServerHostname.clear();
         playback.setCurrentServerEndpoint({});
+        net::VoiceClient::instance().setDesiredVoiceEffect(0u);
         ++rt.uiConfig.muteGeneration;
         ++rt.uiConfig.volumeGeneration;
         serverStateChanged = true;

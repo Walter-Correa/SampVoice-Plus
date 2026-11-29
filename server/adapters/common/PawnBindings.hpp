@@ -37,6 +37,7 @@ public:
     static void NotifyPlayerVoiceReady(uint16_t playerId) noexcept;
     static void NotifyPlayerVoiceStart(uint16_t playerId) noexcept;
     static void NotifyPlayerVoiceStop(uint16_t playerId) noexcept;
+    static void NotifyVoiceEffectChange(uint16_t playerId, uint8_t oldEffect, uint8_t newEffect) noexcept;
 
 private:
     enum class CallbackId : uint8_t {
@@ -48,6 +49,7 @@ private:
         PlayerVoiceReady,
         PlayerVoiceStart,
         PlayerVoiceStop,
+        VoiceEffectChange,
         Count
     };
 

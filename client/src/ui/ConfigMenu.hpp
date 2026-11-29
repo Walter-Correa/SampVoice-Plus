@@ -31,6 +31,14 @@ struct BlacklistOnlinePlayerView {
     float                      distanceMeters{0.0f};
 };
 
+/// "Recently talked" row (Players tab, "Recent" filter).
+struct RecentSpeakerRowView {
+    BlacklistOnlinePlayerView player{};
+    bool                      speaking{false};
+    bool                      connected{true};
+    std::uint32_t             secondsAgo{0};
+};
+
 struct BlacklistTabView {
     bool                                   connected{false};
     bool                                   voiceStatusEnabled{false};
@@ -39,6 +47,7 @@ struct BlacklistTabView {
     std::string                            serverEndpoint{};
     const UiTextures*                      textures{nullptr};
     std::vector<BlacklistOnlinePlayerView> onlinePlayers{};
+    std::vector<RecentSpeakerRowView>      recentSpeakers{};
 };
 
 class ConfigMenu {
@@ -97,11 +106,13 @@ public:
     void renderMicrophoneTabWithState(config::ClientConfig& cfg,
                                       Localization& loc,
                                       bool toggleAllowed,
+                                      bool voiceAllowed,
                                       bool& dirty);
 
     void renderMicrophoneTabWithLayout(config::ClientConfig& cfg,
                                        Localization& loc,
                                        bool toggleAllowed,
+                                       bool voiceAllowed,
                                        MenuLayout& layout,
                                        bool& dirty);
 
@@ -155,6 +166,7 @@ private:
     bool capturingDeafenHotkey_{false};
     bool deafenHotkeyMenuConflict_{false};
     bool nearbyOnlyFilter_{false};
+    bool recentFilter_{false};
     int  activeTab_{0};
     char searchBuf_[128]{};
     char allSearchBuf_[128]{};
@@ -174,6 +186,7 @@ private:
     float                                  safetyBoostH_{0.0f};
     int                                    settledSameSizeFrames_{0};
     ImVec2                                 prevObservedWinSize_{0.0f, 0.0f};
+    ImVec2                                 prevObservedWinPos_{0.0f, 0.0f};
     bool                                   loggedSmallScreenInf_{false};
     std::array<std::array<bool, 16>, Localization::kLanguageCount> loggedOverflowWarn_{};
 
@@ -184,6 +197,7 @@ private:
     std::vector<samp::RemotePlayerMenuSnapshot>   remotePlayerScratch_{};
     std::vector<std::size_t>                      cachedNearbyOrder_{};
     std::vector<const BlacklistOnlinePlayerView*> listedPlayersScratch_{};
+    std::vector<const RecentSpeakerRowView*>      listedRecentScratch_{};
     std::vector<const config::BlacklistEntry*>    activeEntriesScratch_{};
     std::vector<std::size_t>                      sortedBlacklistIndicesScratch_{};
     std::string                                   fittedNameScratch_{};

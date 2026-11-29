@@ -656,7 +656,9 @@ public:
             ext.magic        = protocol::kPlusExtensionMagic;
             ext.capabilities =
                 static_cast<std::uint32_t>(protocol::PlusCapabilityFlags::AdaptiveJitter) |
-                static_cast<std::uint32_t>(protocol::PlusCapabilityFlags::Telemetry);
+                static_cast<std::uint32_t>(protocol::PlusCapabilityFlags::Telemetry) |
+                static_cast<std::uint32_t>(protocol::PlusCapabilityFlags::VoiceEffects) |
+                static_cast<std::uint32_t>(protocol::PlusCapabilityFlags::RadioClicks);
             ext.clientBuild = svplus::version::kClientBuild;
 
             patchedBs.Write(reinterpret_cast<const char*>(&conn), sizeof(conn));

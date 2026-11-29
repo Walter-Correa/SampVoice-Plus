@@ -1,8 +1,10 @@
 #pragma once
 
 #include "svplus/client/CoreConfig.hpp"
+#include "svplus/client/NoiseSuppressor.hpp"
 #include "svplus/client/Platform.hpp"
 #include "svplus/client/VoiceCodec.hpp"
+#include "svplus/client/VoiceEffects.hpp"
 #include "svplus/common/Protocol.hpp"
 
 #include <array>
@@ -65,14 +67,25 @@ public:
     [[nodiscard]] bool isMicMonitorEnabled() const noexcept {
         return micMonitorDesired_.load(std::memory_order_acquire);
     }
+    /// Thread-safe. Player voice effect applied to the loopback monitor (the effect others hear).
+    void setMonitorVoiceEffect(std::uint8_t effect) noexcept {
+        monitorVoiceFxDesired_.store(protocol::IsValidVoiceEffect(effect) ? effect : std::uint8_t{0},
+                                     std::memory_order_release);
+    }
+    [[nodiscard]] std::uint8_t monitorVoiceEffect() const noexcept {
+        return monitorVoiceFxDesired_.load(std::memory_order_acquire);
+    }
 
     [[nodiscard]] std::vector<CaptureDeviceInfo> devicesSnapshot() const;
 
-    /// Executed periodically on the dedicated audio thread.
+    /// Executed periodically on the dedicated audio thread. The server decides per player which talk
+    /// modes besides push-to-talk work (VoiceClient::isAllowToggleMode / isAllowVoiceDetection); a
+    /// mode it does not allow falls back to push-to-talk without touching the saved choice.
     void tick(const CoreConfig& cfg,
               bool inputBlocked,
               const char* inputBlockReason = nullptr,
-              bool allowToggleMode = true);
+              bool allowToggleMode = true,
+              bool allowVoiceDetection = false);
 
     /// Evaluates activation key state transitions using an explicit key-state probe.
     void evaluateActivationKeys(
@@ -80,6 +93,7 @@ public:
         bool inputBlocked,
         const char* inputBlockReason,
         bool allowToggleMode,
+        bool allowVoiceDetection,
         bool hasDeviceNow,
         bool (*isKeyPhysicallyDown)(std::uint8_t vk, void* ctx) noexcept,
         void* keyProbeCtx,
@@ -112,6 +126,10 @@ public:
     };
     [[nodiscard]] TxUtteranceStats lastTxStatsSnapshot() const noexcept;
     [[nodiscard]] float         currentInputLevel() const noexcept { return inputLevel_.load(std::memory_order_acquire); }
+    /// "Voice detection" talk mode (PC): true while speech holds the activation key.
+    [[nodiscard]] bool          voiceDetected() const noexcept { return vadOpenUi_.load(std::memory_order_acquire); }
+    /// Activation key "Voice detection" holds down (0 while the mode is off or no key is registered).
+    [[nodiscard]] std::uint8_t  voiceActivationKeyInUse() const noexcept { return vadKeyInUse_.load(std::memory_order_acquire); }
     [[nodiscard]] std::uint32_t activeBitrate() const noexcept { return activeBitrate_.load(std::memory_order_acquire); }
 
 private:
@@ -121,7 +139,15 @@ private:
     CaptureEngine& operator=(const CaptureEngine&) = delete;
 
     static constexpr std::size_t kFrameSamples = protocol::kLegacyFrameSamples; // Fixed 100ms (4800 samples)
-    static constexpr std::size_t kRingCapacity = kFrameSamples * 4u;
+    static constexpr std::size_t kRingCapacity = kFrameSamples * 6u;
+    // "Voice detection": audio kept from just before speech is detected, and how long it waits
+    // after the virtual key press so the server script can attach the speaker before audio arrives.
+    static constexpr std::size_t kVadPreRollSamples = (protocol::kFrequency / 1000u) * 150u;
+    static constexpr auto        kVadSendHold       = std::chrono::milliseconds(150);
+    // "Listen to my microphone": silence queued ahead of the first frame (and after a stall), and
+    // the most audio allowed to wait in BASS before frames are dropped.
+    static constexpr std::size_t kMonitorPrimeSamples = (protocol::kFrequency / 1000u) * 40u;
+    static constexpr float       kMonitorMaxQueuedMs  = 450.0f;
     static constexpr std::size_t kMinTailSamples = 480u; // 10ms minimum speech tail to pad on key release
 
     struct PcmRingBuffer {
@@ -161,6 +187,16 @@ private:
                        float gain,
                        bool suppressNoise,
                        BlockLevelStats* outStats = nullptr) noexcept;
+    void runNoiseSuppressor(std::span<std::int16_t> pcm) noexcept;
+    static void onVadFrame(void* ctx, float speechProbability, float inputRmsDb) noexcept;
+    void setVoiceActivationMode(bool active) noexcept;
+    void pushVadPreRoll(std::span<const std::int16_t> pcm) noexcept;
+    void moveVadPreRollToTx() noexcept;
+    void playMicBeep(bool on, const CoreConfig& cfg) noexcept;
+    [[nodiscard]] float measureMonitorQueuedMs() const noexcept;
+    void freeBeepStream() noexcept;
+    void resetNoiseSuppressor() noexcept;
+    void destroyNoiseSuppressor() noexcept;
     void publishAndLogTxStop() noexcept;
 
     void startMicMonitorOnAudioThread();
@@ -198,6 +234,7 @@ private:
         bool         toggleLatched{false};
         bool         conflictWarned{false};
         bool         muteLatched{false};
+        bool         voiceDownLast{false};
     };
     std::vector<KeyBinding> activationKeys_{};
 
@@ -206,6 +243,7 @@ private:
         bool inputBlocked,
         const char* inputBlockReason,
         bool allowToggleMode,
+        bool allowVoiceDetection,
         std::chrono::steady_clock::time_point now,
         bool& outAnyKeyHeld
     );
@@ -238,12 +276,50 @@ private:
     std::mutex        monitorReasonMutex_{};
     std::string       monitorStopReason_{};
     bool              micMonitorActive_{false};
+    std::atomic<std::uint8_t> monitorVoiceFxDesired_{0};
+    VoiceFxProcessor  monitorFx_{};
+    std::uint8_t      monitorFxApplied_{0};
+    AdaptiveVoiceDenoiser monitorFxNoise_{}; // same noise cleanup listeners run before an effect
+    // The monitor goes through the same listener chain as other players' voices
+    // (clarity filter, audio leveler, master volume) so it sounds as loud as they do.
+    ListenerVoiceDspState monitorListenerDsp_{};
+    float                 monitorAppliedVolume_{-1.0f};
+    LoudVoiceGuard        monitorLoudGuard_{};
+    bool                  monitorLoudGuardRunning_{false};
+    bool                  monitorNoiseRunning_{false};
+    // The monitor receives 100 ms frames; a little silence ahead of the first one (and after a
+    // stall) keeps BASS from running dry between frames, which would be heard as small clicks.
+    bool                  monitorNeedsPrime_{true};
 
-    // Persistent high-pass & noise gate filter state
+    // "Voice detection" talk mode (audio thread). RNNoise reports a speech probability per 10 ms
+    // frame: from micNoise_ when "Noise suppression" is on, else from vadNoise_ (analysis only).
+    NoiseSuppressor   vadNoise_{};
+    VoiceActivityGate vadGate_{};
+    bool              vadModeActive_{false};
+    bool              vadSpeechOpen_{false};
+    float             vadGainDb_{0.0f};
+    std::array<std::int16_t, kVadPreRollSamples> vadPreRoll_{};
+    std::size_t       vadPreRollPos_{0};
+    std::size_t       vadPreRollCount_{0};
+    bool              keysHeldByVoiceOnly_{false};
+    bool              txStartedByVoice_{false};
+    std::chrono::steady_clock::time_point vadSendHoldUntil_{};
+    std::atomic<bool>         vadOpenUi_{false};
+    std::atomic<std::uint8_t> vadKeyInUse_{0};
+
+    // Local microphone beep ("Beep when the microphone opens and closes")
+    HSTREAM beepBassStream_{0};
+    bool    beepFailed_{false};
+    bool    beepTxState_{false};
+    bool    txBeeped_{false};
+
+    // Persistent high-pass & limiter state
     float hpPrevX_{0.0f};
     float hpPrevY_{0.0f};
-    float gateEnv_{0.0f};
     float limiterEnv_{0.0f};
+
+    // RNNoise noise suppression (10 ms frames at 48 kHz, 20 ms latency for arbitrary capture blocks)
+    NoiseSuppressor micNoise_{};
 
     ActiveTxAccum      curTxAccum_{};
     mutable std::mutex txStatsMutex_{};

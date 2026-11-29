@@ -49,6 +49,7 @@ public:
     void OnPlayerVoiceReady(uint16_t playerId) override;
     void OnPlayerVoiceStart(uint16_t playerId) override;
     void OnPlayerVoiceStop(uint16_t playerId) override;
+    void OnVoiceEffectChange(uint16_t playerId, uint8_t oldEffect, uint8_t newEffect) override;
 
     int GetConfigInt(const std::string& key, int defaultValue) const override;
 

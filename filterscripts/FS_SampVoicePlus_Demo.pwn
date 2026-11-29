@@ -1,7 +1,7 @@
 /*
 ================================================================================
     SampVoice Plus - Comprehensive Interactive Demonstration Filterscript
-    Version target: SampVoice Plus 1.4.0+ (requires sampvoice.inc)
+    Version target: SampVoice Plus 1.6.0+ (requires sampvoice.inc)
 
     What this filterscript demonstrates in real time (/voice or /voip):
     - Client diagnostics: v11/v12 protocol, build version, capabilities, latency
@@ -13,10 +13,11 @@
     - Speaker box (point stream, live position move, VW/interior filtering, kick)
     - Object sound (DL/SL on standard GTA object with MoveObject tracking)
     - Parameters lab (volume, pan, pitch/frequency 0.0 original, slides, GetEx)
-    - Effects lab (all 9 DX8 effects: Create, Attach, Update presets, Delete)
+    - Effects lab (18 voice effect presets per stream + all 9 DX8 effects: Create, Attach, Update, Delete)
     - Privacy & moderation (pair-mute, listener toggle, RCON timed server-mute)
     - Stream explorer (live property inspection + listener/speaker name lists)
-    - Live callback feed (rate-limited chat display for all 8 voice callbacks)
+    - Voice effects (per-player permission, unlock tiers, forced/locked effect) & radio clicks
+    - Live callback feed (rate-limited chat display for all 9 voice callbacks)
 
     Loading on SA-MP (server.cfg):
       filterscripts FS_SampVoicePlus_Demo
@@ -104,7 +105,9 @@ enum
     SVD_DLG_LIVE_EVENTS,
     SVD_DLG_ABOUT,
     SVD_DLG_KEYBINDS,
-    SVD_DLG_SERVER_STATS
+    SVD_DLG_SERVER_STATS,
+    SVD_DLG_VOICEFX,
+    SVD_DLG_EFFECTS_VOICEFX
 }
 
 enum
@@ -204,6 +207,11 @@ static gSvdPairMutedBits[MAX_PLAYERS][SVD_MUTE_WORDS];
 static bool:gSvdFsDisabledListener[MAX_PLAYERS];
 static bool:gSvdFsServerMuted[MAX_PLAYERS];
 
+// Player voice effects (only revert what this FS changed)
+static bool:gSvdFsVoiceFx[MAX_PLAYERS];   // FS granted the permission
+static gSvdFsFxTier[MAX_PLAYERS];         // 0 = all effects, 1 = basic tier (3 effects)
+static gSvdFsForcedFx[MAX_PLAYERS];       // Effect forced (locked) by this FS, 0 = none
+
 // Live callback feed
 static bool:gSvdFeedSelf[MAX_PLAYERS];
 static bool:gSvdFeedAll[MAX_PLAYERS]; // RCON admin option
@@ -219,6 +227,15 @@ static bool:gSvdRadioFxOn[SVD_MAX_RADIO_CHANNELS];
 static gSvdRadioNoiseLevel[SVD_MAX_RADIO_CHANNELS]; // 0=low, 1=medium, 2=high
 static SV_EFFECT:gSvdRadioParameqFx[SVD_MAX_RADIO_CHANNELS];
 static SV_EFFECT:gSvdRadioDistFx[SVD_MAX_RADIO_CHANNELS];
+static bool:gSvdRadioClicks[SVD_MAX_RADIO_CHANNELS];
+
+static const gSvdFxNames[SV_VOICE_EFFECT_COUNT][14] =
+{
+    "None", "Robot", "Radio", "Telephone", "Megaphone", "Cave", "Hall", "Alien", "Muffled", "Deep voice",
+    "High voice", "Monster", "Chipmunk", "Demon", "Giant", "Ghost", "Underwater", "Cyborg", "Astronaut"
+};
+
+#define SVD_FX_BASIC_MASK (SV_VOICE_EFFECT_MASK(SV_VOICE_EFFECT_ROBOT) | SV_VOICE_EFFECT_MASK(SV_VOICE_EFFECT_RADIO) | SV_VOICE_EFFECT_MASK(SV_VOICE_EFFECT_DEEP))
 
 static bool:gSvdFsToggledDebug = false;
 
@@ -503,6 +520,10 @@ static stock SvdInitPlayerVars(playerid)
     gSvdFsDisabledListener[playerid] = false;
     gSvdFsServerMuted[playerid] = false;
 
+    gSvdFsVoiceFx[playerid] = false;
+    gSvdFsFxTier[playerid] = 0;
+    gSvdFsForcedFx[playerid] = SV_VOICE_EFFECT_NONE;
+
     gSvdFeedSelf[playerid] = false;
     gSvdFeedAll[playerid] = false;
     gSvdFeedSec[playerid] = 0;
@@ -620,6 +641,7 @@ static stock SvdEnsureRadioChannel(chanIdx)
     if (gSvdRadioStream[chanIdx] != SV_NULL)
     {
         SvStreamSetIcon(gSvdRadioStream[chanIdx], "radio");
+        SvStreamSetRadioClicks(gSvdRadioStream[chanIdx], gSvdRadioClicks[chanIdx]);
     }
 }
 
@@ -1044,7 +1066,7 @@ static stock SvdCreateObjSound(playerid)
     SvdSyncPlayerKeys(playerid);
 }
 
-// --- Demo 10: Effects Lab (All 9 DX8 Effects) ---
+// --- Demo 10: Effects Lab (18 voice effect presets + all 9 DX8 effects) ---
 
 static stock SvdGetEffectLabel(fxSlot, out[], size = sizeof out)
 {
@@ -1202,6 +1224,16 @@ static stock SvdCleanupPlayerState(playerid, bool:disconnecting)
             SvMutePlayerDisable(playerid);
             gSvdFsServerMuted[playerid] = false;
         }
+        if (gSvdFsForcedFx[playerid] != SV_VOICE_EFFECT_NONE)
+        {
+            SvSetPlayerVoiceEffect(playerid, SV_VOICE_EFFECT_NONE, false);
+            gSvdFsForcedFx[playerid] = SV_VOICE_EFFECT_NONE;
+        }
+        if (gSvdFsVoiceFx[playerid])
+        {
+            SvSetPlayerVoiceEffectsAllowed(playerid, false);
+            gSvdFsVoiceFx[playerid] = false;
+        }
         if (gSvdWeStartedRecord[playerid])
         {
             SvStopRecord(playerid);
@@ -1273,7 +1305,7 @@ static stock SvdShowMainMenu(playerid)
 
     // 9. Parameters Lab & 10. Effects Lab
     strcat(gSvdDlg, "9. Parameters lab {95A5A6}(Volume, Pan, Pitch, Slides){FFFFFF}\n", sizeof(gSvdDlg));
-    strcat(gSvdDlg, "10. Effects lab {95A5A6}(All 9 DX8 filters){FFFFFF}\n", sizeof(gSvdDlg));
+    strcat(gSvdDlg, "10. Effects lab {95A5A6}(18 voice effects + 9 DX8 filters){FFFFFF}\n", sizeof(gSvdDlg));
 
     // 11. Privacy & Moderation
     format(line, sizeof(line), "11. Privacy & moderation {95A5A6}(Listening: %s){FFFFFF}\n", SvCheckListener(playerid) ? "{2ECC71}ON" : "{E74C3C}OFF");
@@ -1284,7 +1316,19 @@ static stock SvdShowMainMenu(playerid)
     format(line, sizeof(line), "13. Live events: %s{FFFFFF}\n", gSvdFeedSelf[playerid] ? "{2ECC71}ON" : "{E74C3C}OFF");
     strcat(gSvdDlg, line, sizeof(gSvdDlg));
     strcat(gSvdDlg, "14. About SampVoice Plus\n", sizeof(gSvdDlg));
-    strcat(gSvdDlg, "15. Server stats {95A5A6}(RCON Admin){FFFFFF}", sizeof(gSvdDlg));
+    strcat(gSvdDlg, "15. Server stats {95A5A6}(RCON Admin){FFFFFF}\n", sizeof(gSvdDlg));
+
+    // 16. Player voice effects
+    new fxCur = SvGetPlayerVoiceEffect(playerid);
+    if (fxCur < 0 || fxCur >= SV_VOICE_EFFECT_COUNT) fxCur = SV_VOICE_EFFECT_NONE;
+    format(line, sizeof(line), "16. Voice effects {95A5A6}(others hear: %s){FFFFFF}\n", gSvdFxNames[fxCur]);
+    strcat(gSvdDlg, line, sizeof(gSvdDlg));
+
+    // 17. Talk modes (per player, 1.6+)
+    new modesText[48];
+    SvdTalkModesText(SvGetPlayerTalkModes(playerid), modesText, sizeof(modesText));
+    format(line, sizeof(line), "17. Talk modes {95A5A6}(allowed for you: %s){FFFFFF}", modesText);
+    strcat(gSvdDlg, line, sizeof(gSvdDlg));
 
     SvdShowDlg(playerid, SVD_DLG_MAIN, DIALOG_STYLE_LIST, "{FFE08A}SampVoice Plus - Feature Demo", gSvdDlg, "Select", "Close");
 }
@@ -1504,11 +1548,37 @@ static stock SvdShowRadioDetailMenu(playerid)
     strcat(gSvdDlg, line, sizeof(gSvdDlg));
     format(line, sizeof(line), "Channel duck (lower channels keep): {FFE08A}%d%%{FFFFFF} (cycle 0 / 20 / 50 / 80)\n", duck);
     strcat(gSvdDlg, line, sizeof(gSvdDlg));
+    format(line, sizeof(line), "Radio clicks: %s{FFFFFF} (start/end of every transmission)\n", gSvdRadioClicks[ch] ? "{2ECC71}ON" : "{E74C3C}OFF");
+    strcat(gSvdDlg, line, sizeof(gSvdDlg));
     strcat(gSvdDlg, "Active key bindings (view bound keys/streams)\n< Back", sizeof(gSvdDlg));
 
     new title[48];
     format(title, sizeof(title), "{FFE08A}Radio Channel %d", ch + 1);
     SvdShowDlg(playerid, SVD_DLG_RADIO_DETAIL, DIALOG_STYLE_LIST, title, gSvdDlg, "Select", "Back");
+}
+
+static stock SvdShowVoiceFxMenu(playerid)
+{
+    new mask = 0;
+    new bool:allowed = SvGetPlayerVoiceEffectsAllowed(playerid, mask);
+    new cur = SvGetPlayerVoiceEffect(playerid);
+    if (cur < 0 || cur >= SV_VOICE_EFFECT_COUNT) cur = SV_VOICE_EFFECT_NONE;
+    new forced = gSvdFsForcedFx[playerid];
+
+    new line[192];
+    gSvdDlg[0] = '\0';
+    format(line, sizeof(line), "My permission to use voice effects: %s{FFFFFF} (toggle; pick in F11 > Microphone)\n",
+        allowed ? "{2ECC71}ALLOWED" : "{E74C3C}NOT ALLOWED");
+    strcat(gSvdDlg, line, sizeof(gSvdDlg));
+    format(line, sizeof(line), "Unlocked effects: {FFE08A}%s{FFFFFF} (cycle All / Basic: Robot, Radio, Deep voice)\n",
+        (gSvdFsFxTier[playerid] == 1) ? "Basic" : "All");
+    strcat(gSvdDlg, line, sizeof(gSvdDlg));
+    format(line, sizeof(line), "Force effect on me (locked): {FFE08A}%s{FFFFFF} (cycle; e.g. gas mask = Muffled)\n", gSvdFxNames[forced]);
+    strcat(gSvdDlg, line, sizeof(gSvdDlg));
+    strcat(gSvdDlg, "Release server effect (back to my own choice)\n", sizeof(gSvdDlg));
+    format(line, sizeof(line), "{95A5A6}Others hear now: %s (Plus 1.6.0+ listeners){FFFFFF}\n< Back", gSvdFxNames[cur]);
+    strcat(gSvdDlg, line, sizeof(gSvdDlg));
+    SvdShowDlg(playerid, SVD_DLG_VOICEFX, DIALOG_STYLE_LIST, "{FFE08A}Voice Effects (Per Player)", gSvdDlg, "Select", "Back");
 }
 
 static stock SvdShowPhoneMenu(playerid)
@@ -1637,6 +1707,11 @@ static stock SvdShowEffectsMenu(playerid)
     gSvdDlg[0] = '\0';
     format(line, sizeof(line), "Target: {FFE08A}%s\n", tLbl);
     strcat(gSvdDlg, line, sizeof(gSvdDlg));
+    new SV_STREAM:st = SvdResolveLabStream(playerid);
+    new preset = (st != SV_NULL && SvIsValidStream(st)) ? SvStreamGetVoiceEffect(st) : SV_VOICE_EFFECT_NONE;
+    if (preset < 0 || preset >= SV_VOICE_EFFECT_COUNT) preset = SV_VOICE_EFFECT_NONE;
+    format(line, sizeof(line), "Voice effect preset: {FFE08A}%s{FFFFFF} {95A5A6}(Plus 1.6.0+ hear it instead of DX8){FFFFFF}\n", gSvdFxNames[preset]);
+    strcat(gSvdDlg, line, sizeof(gSvdDlg));
     for (new e = 0; e < SVD_FX_COUNT; e++)
     {
         SvdGetEffectLabel(e, fxName, sizeof(fxName));
@@ -1647,7 +1722,27 @@ static stock SvdShowEffectsMenu(playerid)
         strcat(gSvdDlg, line, sizeof(gSvdDlg));
     }
     strcat(gSvdDlg, "< Back", sizeof(gSvdDlg));
-    SvdShowDlg(playerid, SVD_DLG_EFFECTS, DIALOG_STYLE_LIST, "{FFE08A}Effects Lab (All 9 DX8 Filters)", gSvdDlg, "Select", "Back");
+    SvdShowDlg(playerid, SVD_DLG_EFFECTS, DIALOG_STYLE_LIST, "{FFE08A}Effects Lab (Voice Effects & DX8)", gSvdDlg, "Select", "Back");
+}
+
+// Stream voice effect presets: the same 18 effects players use, applied to every voice on the
+// stream by Plus 1.6.0+ listeners (they skip the stream's DX8 effects; older clients keep DX8).
+static stock SvdShowEffectsVoiceFxPicker(playerid)
+{
+    new tLbl[80], line[96];
+    SvdGetLabTargetLabel(playerid, tLbl, sizeof(tLbl));
+    new SV_STREAM:st = SvdResolveLabStream(playerid);
+    new cur = (st != SV_NULL && SvIsValidStream(st)) ? SvStreamGetVoiceEffect(st) : SV_VOICE_EFFECT_NONE;
+    gSvdDlg[0] = '\0';
+    for (new e = 0; e < SV_VOICE_EFFECT_COUNT; e++)
+    {
+        format(line, sizeof(line), "%s%s{FFFFFF}\n", (e == cur) ? "{2ECC71}> " : "", gSvdFxNames[e]);
+        strcat(gSvdDlg, line, sizeof(gSvdDlg));
+    }
+    strcat(gSvdDlg, "< Back", sizeof(gSvdDlg));
+    new title[112];
+    format(title, sizeof(title), "{FFE08A}Voice Effect on %s", tLbl);
+    SvdShowDlg(playerid, SVD_DLG_EFFECTS_VOICEFX, DIALOG_STYLE_LIST, title, gSvdDlg, "Apply", "Back");
 }
 
 static stock SvdShowEffectItemMenu(playerid)
@@ -1807,6 +1902,42 @@ static stock SvdShowLiveEventsMenu(playerid)
     SvdShowDlg(playerid, SVD_DLG_LIVE_EVENTS, DIALOG_STYLE_LIST, "{FFE08A}Live Callback Feed", gSvdDlg, "Toggle", "Back");
 }
 
+static stock SvdTalkModesText(modes, out[], size)
+{
+    if (modes <= 0)
+    {
+        format(out, size, "no voice client");
+        return;
+    }
+    format(out, size, "push%s%s",
+        (modes & SV_TALK_MODE_TOGGLE) ? " + toggle" : "",
+        (modes & SV_TALK_MODE_VOICE) ? " + voice detection" : "");
+}
+
+// Cycles the talk modes allowed for this player: push -> +toggle -> +voice detection -> all -> push.
+// Demo only: a gamemode decides who may use toggle or voice detection (VIPs, a channel, a job...).
+static stock SvdCycleTalkModes(playerid)
+{
+    new modes = SvGetPlayerTalkModes(playerid), next;
+    if (modes == SV_TALK_MODE_ALL) next = SV_TALK_MODE_PRESS;
+    else if (modes & SV_TALK_MODE_VOICE) next = SV_TALK_MODE_ALL;
+    else if (modes & SV_TALK_MODE_TOGGLE) next = SV_TALK_MODE_VOICE;
+    else next = SV_TALK_MODE_TOGGLE;
+
+    if (!SvSetPlayerTalkModes(playerid, next))
+    {
+        SendClientMessage(playerid, -1, "{E74C3C}[SV+ Demo]{FFFFFF} Voice plugin not connected for you.");
+    }
+    else
+    {
+        new text[48], msg[160];
+        SvdTalkModesText(SvGetPlayerTalkModes(playerid), text, sizeof(text));
+        format(msg, sizeof(msg), "{2ECC71}[SV+ Demo]{FFFFFF} Talk modes allowed for you: %s. Pick one in F11 > Microphone > Talk mode.", text);
+        SendClientMessage(playerid, -1, msg);
+    }
+    SvdShowMainMenu(playerid);
+}
+
 static stock SvdShowAboutDialog(playerid)
 {
     gSvdDlg[0] = '\0';
@@ -1815,10 +1946,12 @@ static stock SvdShowAboutDialog(playerid)
     strcat(gSvdDlg, line, sizeof(gSvdDlg));
     strcat(gSvdDlg, "{FFE08A}Server config defaults (server.cfg / config.json):{FFFFFF}\n", sizeof(gSvdDlg));
     strcat(gSvdDlg, "  port=0, bind=0.0.0.0, threads=4, updaterate=30, legacy_color_format=0,\n", sizeof(gSvdDlg));
-    strcat(gSvdDlg, "  voice_status=1, nearby_list=1, allow_toggle_mode=1, voice_occlusion=1\n\n", sizeof(gSvdDlg));
+    strcat(gSvdDlg, "  voice_status=1, nearby_list=1, voice_occlusion=1\n\n", sizeof(gSvdDlg));
     strcat(gSvdDlg, "{FFE08A}Features requiring SampVoice Plus client:{FFFFFF}\n", sizeof(gSvdDlg));
     strcat(gSvdDlg, "  Icons (1.0+), occlusion & toggle enforcement (1.2+), live rename/color,\n", sizeof(gSvdDlg));
-    strcat(gSvdDlg, "  in-place effect updates & latency reporting (1.3+).\n", sizeof(gSvdDlg));
+    strcat(gSvdDlg, "  in-place effect updates & latency reporting (1.3+),\n", sizeof(gSvdDlg));
+    strcat(gSvdDlg, "  player & stream voice effects, radio clicks, RNNoise suppression,\n", sizeof(gSvdDlg));
+    strcat(gSvdDlg, "  per-player talk modes & voice detection (1.6+, SvSetPlayerTalkModes).\n", sizeof(gSvdDlg));
     strcat(gSvdDlg, "  Note: Android 3.x launchers always send key B (0x42).\n\n", sizeof(gSvdDlg));
     strcat(gSvdDlg, "{FFE08A}GM safety:{FFFFFF} This FS never calls SvInit (server-wide bitrate) or\n", sizeof(gSvdDlg));
     strcat(gSvdDlg, "  SvRemoveAllKeys (would wipe gamemode keys).\n\n", sizeof(gSvdDlg));
@@ -1904,6 +2037,7 @@ public OnFilterScriptInit()
         gSvdRadioNoiseLevel[c] = 0;
         gSvdRadioParameqFx[c] = SV_NULL;
         gSvdRadioDistFx[c] = SV_NULL;
+        gSvdRadioClicks[c] = true;
     }
     printf("[SampVoice Plus] Demo filterscript v%s loaded (/voice or /voip).", SV_PLUS_VERSION_STRING);
     return 1;
@@ -2016,7 +2150,7 @@ public OnPlayerCommandText(playerid, cmdtext[])
 
 public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
 {
-    if (dialogid < SVD_DIALOG_BASE || dialogid > SVD_DLG_SERVER_STATS)
+    if (dialogid < SVD_DIALOG_BASE || dialogid > SVD_DLG_EFFECTS_VOICEFX)
     {
         return 0;
     }
@@ -2054,6 +2188,8 @@ public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
                         SvdShowServerStatsDialog(playerid);
                     }
                 }
+                case 15: SvdShowVoiceFxMenu(playerid);
+                case 16: SvdCycleTalkModes(playerid);
             }
             return 1;
         }
@@ -2109,7 +2245,7 @@ public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
 
         case SVD_DLG_RADIO_DETAIL:
         {
-            if (!response || listitem == 10) { SvdShowRadioListMenu(playerid); return 1; }
+            if (!response || listitem == 11) { SvdShowRadioListMenu(playerid); return 1; }
             new ch = gSvdActiveRadioUi[playerid];
             SvdEnsureRadioChannel(ch);
             new SV_GSTREAM:st = gSvdRadioStream[ch];
@@ -2153,6 +2289,11 @@ public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
                     }
                 }
                 case 9:
+                {
+                    gSvdRadioClicks[ch] = !gSvdRadioClicks[ch];
+                    if (st != SV_NULL) SvStreamSetRadioClicks(st, gSvdRadioClicks[ch]);
+                }
+                case 10:
                 {
                     SvdShowKeyBindsDialog(playerid);
                     return 1;
@@ -2470,10 +2611,35 @@ public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
 
         case SVD_DLG_EFFECTS:
         {
-            if (!response || listitem == SVD_FX_COUNT + 1) { SvdShowMainMenu(playerid); return 1; }
+            if (!response || listitem == SVD_FX_COUNT + 2) { SvdShowMainMenu(playerid); return 1; }
             if (listitem == 0) { SvdShowLabStreamPicker(playerid, SVD_DLG_EFFECTS_PICK_STREAM); return 1; }
-            gSvdSelectedLabFx[playerid] = listitem - 1;
+            if (listitem == 1) { SvdShowEffectsVoiceFxPicker(playerid); return 1; }
+            gSvdSelectedLabFx[playerid] = listitem - 2;
             SvdShowEffectItemMenu(playerid);
+            return 1;
+        }
+
+        case SVD_DLG_EFFECTS_VOICEFX:
+        {
+            if (response && listitem >= 0 && listitem < SV_VOICE_EFFECT_COUNT)
+            {
+                new SV_STREAM:st = SvdResolveLabStream(playerid);
+                if (st == SV_NULL || !SvIsValidStream(st))
+                {
+                    SendClientMessage(playerid, -1, "{F39C12}[Effects Lab]{FFFFFF} Turn on Proximity or choose an active target stream first.");
+                }
+                else if (!SvStreamSetVoiceEffect(st, listitem))
+                {
+                    SvdNotifyErr(playerid, "SvStreamSetVoiceEffect");
+                }
+                else
+                {
+                    new msg[144];
+                    format(msg, sizeof(msg), "{2ECC71}[Effects Lab]{FFFFFF} Stream voice effect: %s (Plus 1.6.0+ listeners; older clients keep the DX8 effects).", gSvdFxNames[listitem]);
+                    SendClientMessage(playerid, -1, msg);
+                }
+            }
+            SvdShowEffectsMenu(playerid);
             return 1;
         }
 
@@ -2668,6 +2834,60 @@ public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
             else SvdShowMainMenu(playerid);
             return 1;
         }
+
+        case SVD_DLG_VOICEFX:
+        {
+            if (!response || listitem == 5) { SvdShowMainMenu(playerid); return 1; }
+            switch (listitem)
+            {
+                case 0:
+                {
+                    new mask = 0;
+                    new bool:allowed = SvGetPlayerVoiceEffectsAllowed(playerid, mask);
+                    new tierMask = (gSvdFsFxTier[playerid] == 1) ? SVD_FX_BASIC_MASK : SV_VOICE_EFFECT_MASK_ALL;
+                    if (SvSetPlayerVoiceEffectsAllowed(playerid, !allowed, tierMask))
+                    {
+                        gSvdFsVoiceFx[playerid] = !allowed;
+                        SendClientMessage(playerid, -1, !allowed
+                            ? "{2ECC71}[SV+ Demo]{FFFFFF} Voice effects allowed: open F11 > Microphone and pick one (Listen to my microphone to test)."
+                            : "{F39C12}[SV+ Demo]{FFFFFF} Voice effects permission removed.");
+                    }
+                    else
+                    {
+                        SendClientMessage(playerid, -1, "{E74C3C}[SV+ Demo]{FFFFFF} Voice plugin not connected for you.");
+                    }
+                }
+                case 1:
+                {
+                    gSvdFsFxTier[playerid] = (gSvdFsFxTier[playerid] == 1) ? 0 : 1;
+                    new mask = 0;
+                    if (SvGetPlayerVoiceEffectsAllowed(playerid, mask))
+                    {
+                        SvSetPlayerVoiceEffectsAllowed(playerid, true, (gSvdFsFxTier[playerid] == 1) ? SVD_FX_BASIC_MASK : SV_VOICE_EFFECT_MASK_ALL);
+                    }
+                }
+                case 2:
+                {
+                    new next = (gSvdFsForcedFx[playerid] + 1) % SV_VOICE_EFFECT_COUNT;
+                    if (next == SV_VOICE_EFFECT_NONE)
+                    {
+                        SvSetPlayerVoiceEffect(playerid, SV_VOICE_EFFECT_NONE, false);
+                    }
+                    else
+                    {
+                        SvSetPlayerVoiceEffect(playerid, next, true);
+                    }
+                    gSvdFsForcedFx[playerid] = next;
+                }
+                case 3:
+                {
+                    SvSetPlayerVoiceEffect(playerid, SV_VOICE_EFFECT_NONE, false);
+                    gSvdFsForcedFx[playerid] = SV_VOICE_EFFECT_NONE;
+                }
+            }
+            SvdShowVoiceFxMenu(playerid);
+            return 1;
+        }
     }
     return 0;
 }
@@ -2818,5 +3038,15 @@ public SV_VOID:OnPlayerVoiceStop(SV_UINT:playerid)
     new pName[24], ev[96];
     SvdGetSafeName(playerid, pName, sizeof(pName));
     format(ev, sizeof(ev), "%s(%d) VoiceStop", pName, playerid);
+    SvdEmitEvent(playerid, ev);
+}
+
+public SV_VOID:OnPlayerVoiceEffectChange(SV_UINT:playerid, SV_UINT:oldeffect, SV_UINT:neweffect)
+{
+    new pName[24], ev[112];
+    SvdGetSafeName(playerid, pName, sizeof(pName));
+    new oldIdx = (oldeffect < SV_VOICE_EFFECT_COUNT) ? oldeffect : SV_VOICE_EFFECT_NONE;
+    new newIdx = (neweffect < SV_VOICE_EFFECT_COUNT) ? neweffect : SV_VOICE_EFFECT_NONE;
+    format(ev, sizeof(ev), "%s(%d) VoiceEffectChange %s -> %s", pName, playerid, gSvdFxNames[oldIdx], gSvdFxNames[newIdx]);
     SvdEmitEvent(playerid, ev);
 }

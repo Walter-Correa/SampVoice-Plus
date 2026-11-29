@@ -42,7 +42,6 @@ struct ServerStartOptions {
     bool legacyColorFormat{false};
     bool voiceStatus{true};
     bool nearbyList{true};
-    bool allowToggleMode{true};
     bool voiceOcclusion{true};
     std::string portOrigin{"default"};
     std::string bindOrigin{"default"};
@@ -51,7 +50,6 @@ struct ServerStartOptions {
     std::string legacyColorOrigin{"default"};
     std::string voiceStatusOrigin{"default"};
     std::string nearbyListOrigin{"default"};
-    std::string allowToggleModeOrigin{"default"};
     std::string voiceOcclusionOrigin{"default"};
 };
 
@@ -175,6 +173,20 @@ public:
     bool SvStreamParameterSlide(uint32_t streamId, uint32_t parameterId, float deltaVal, uint32_t timeMs);
     bool SvStreamParameterGetEx(uint32_t streamId, uint32_t parameterId, float& outValue) const;
     bool SvStreamSetIcon(uint32_t streamId, const std::string& iconName);
+    bool SvStreamSetRadioClicks(uint32_t streamId, bool enabled);
+    bool SvStreamGetRadioClicks(uint32_t streamId) const;
+    bool SvStreamSetVoiceEffect(uint32_t streamId, uint8_t effect);
+    uint8_t SvStreamGetVoiceEffect(uint32_t streamId) const;
+
+    // Player voice effects (heard by every Plus 1.6.0+ listener on any stream)
+    bool SvSetPlayerVoiceEffectsAllowed(uint16_t playerId, bool allowed, uint32_t mask = protocol::kVoiceEffectMaskAll);
+    bool SvGetPlayerVoiceEffectsAllowed(uint16_t playerId, uint32_t* outMask = nullptr) const;
+    bool SvSetPlayerVoiceEffect(uint16_t playerId, uint8_t effect, bool locked = false);
+    int32_t SvGetPlayerVoiceEffect(uint16_t playerId) const;
+
+    // Talk modes (protocol::kTalkMode*): push-to-talk always; toggle and voice detection only when granted
+    bool SvSetPlayerTalkModes(uint16_t playerId, uint32_t modes);
+    int32_t SvGetPlayerTalkModes(uint16_t playerId) const;
     bool SvStreamSetName(uint32_t streamId, const std::string& name);
     bool SvStreamSetColor(uint32_t streamId, uint32_t color);
     bool SvStreamGetName(uint32_t streamId, std::string& outName) const;
@@ -261,9 +273,10 @@ public:
 private:
     struct IncomingControlEvent {
         enum class Kind : uint8_t {
-            ControlPacket = 0,
-            VoiceMute     = 1,
-            VoiceUnmute   = 2
+            ControlPacket     = 0,
+            VoiceMute         = 1,
+            VoiceUnmute       = 2,
+            VoiceEffectChange = 3
         };
 
         Kind kind{Kind::ControlPacket};
@@ -423,6 +436,14 @@ private:
     void SendVoiceStateSnapshot(uint16_t targetPlayerId);
     void BroadcastVoiceStateEntry(uint16_t subjectId, uint8_t state, uint16_t skipPlayerId = protocol::kInvalidPlayerId);
     void SyncPlayerVoiceStateIfChanged(uint16_t subjectId, uint16_t skipPlayerId = protocol::kInvalidPlayerId);
+
+    [[nodiscard]] bool ClientSupportsVoiceEffects(uint16_t playerId) const noexcept;
+    [[nodiscard]] static uint8_t ComputePlayerChoiceEffect(const PlayerVoiceSlot& slot) noexcept;
+    void ApplyCurrentVoiceEffect(uint16_t playerId, uint8_t effect, const char* origin);
+    void SendVoiceEffectState(uint16_t playerId);
+    void SendVoiceEffectSnapshot(uint16_t targetPlayerId);
+    void BroadcastVoiceEffectEntry(uint16_t subjectId, uint8_t effect, uint16_t skipPlayerId = protocol::kInvalidPlayerId);
+    void HandleVoiceEffectSelect(uint16_t playerId, uint8_t effect);
     uint32_t RegisterStream(std::shared_ptr<Stream> stream, void* ownerAmx);
     void InitialDynamicPopulate(const std::shared_ptr<Stream>& stream);
     uint32_t NextDesiredGen() noexcept;
@@ -483,7 +504,6 @@ private:
     bool legacyColorFormat_{false};
     bool voiceStatus_{true};
     bool nearbyList_{true};
-    bool allowToggleMode_{true};
     bool voiceOcclusion_{false};
     std::array<bool, kMaxPlayers> voiceStateConnected_{};
     std::array<uint8_t, kMaxPlayers> lastSentVoiceState_{};

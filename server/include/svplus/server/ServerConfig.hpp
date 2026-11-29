@@ -393,17 +393,7 @@ inline bool ResolveServerStartOptions(
         outOptions.nearbyListOrigin
     );
 
-    // 8. Allow client Toggle talk mode (default true)
-    detail::ResolveBoolOption(
-        backend,
-        {"sampvoice.allow_toggle_mode"},
-        "sampvoice.allow_toggle_mode",
-        true,
-        outOptions.allowToggleMode,
-        outOptions.allowToggleModeOrigin
-    );
-
-    // 9. Positional voice occlusion behind walls (default true)
+    // 8. Positional voice occlusion behind walls (default true)
     detail::ResolveBoolOption(
         backend,
         {"sampvoice.voice_occlusion"},
@@ -413,13 +403,24 @@ inline bool ResolveServerStartOptions(
         outOptions.voiceOcclusionOrigin
     );
 
-    // 10. Removed sampvoice.priority_duck (warn once if still configured)
+    // 9. Removed sampvoice.priority_duck (warn once if still configured)
     {
         std::string oldVal, oldSrc;
         if (backend.TryGetRaw("sampvoice.priority_duck", oldVal, oldSrc)) {
             log::Logger::Log(
                 log::Level::Warn,
                 "sampvoice.priority_duck is no longer used (removed in 1.5.0); pass the duck percentage per channel: SvSetStreamPriority(stream, priority, priority_duck) or the priority_duck argument of SvCreate*Stream*"
+            );
+        }
+    }
+
+    // 10. Removed sampvoice.allow_toggle_mode (warn once if still configured)
+    {
+        std::string oldVal, oldSrc;
+        if (backend.TryGetRaw("sampvoice.allow_toggle_mode", oldVal, oldSrc)) {
+            log::Logger::Log(
+                log::Level::Warn,
+                "sampvoice.allow_toggle_mode is no longer used (removed in 1.6.0); talk modes are per player and push-to-talk only until the script allows more: SvSetPlayerTalkModes(playerid, SV_TALK_MODE_TOGGLE | SV_TALK_MODE_VOICE)"
             );
         }
     }

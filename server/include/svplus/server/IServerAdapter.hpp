@@ -85,6 +85,7 @@ public:
     virtual void OnPlayerVoiceReady(uint16_t playerId) = 0;
     virtual void OnPlayerVoiceStart(uint16_t playerId) = 0;
     virtual void OnPlayerVoiceStop(uint16_t playerId) = 0;
+    virtual void OnVoiceEffectChange(uint16_t playerId, uint8_t oldEffect, uint8_t newEffect) = 0;
 
     /**
      * Reads server configuration integers (omp.json / server.cfg).

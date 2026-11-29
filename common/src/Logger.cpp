@@ -132,8 +132,40 @@ std::uint32_t findNextErrorIndex(const std::filesystem::path& dir, const std::ws
 enum class PreviousLogStatus {
     Clean,
     Empty,
-    Unclosed
+    Unclosed,        // no closing line and at least one [ERR:...] line: kept as an [ERROR] log
+    UnclosedNoErrors // no closing line and no error recorded (game closed by force, froze, crashed):
+                     // nothing in it explains why, so it is replaced like a clean log
 };
+
+/// True when the log holds an error line ("] [ERR:"). Reads in chunks; logs are capped at 32 MB.
+bool logContainsErrorLine(const std::filesystem::path& logPath) noexcept {
+    HANDLE h = CreateFileW(
+        logPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return true; // cannot prove it is clean: keep it as an error log
+    }
+    static constexpr char kNeedle[] = "] [ERR:";
+    constexpr std::size_t kNeedleLen = sizeof(kNeedle) - 1u;
+    std::string window;
+    std::vector<char> chunk(256u * 1024u);
+    bool found = false;
+    for (;;) {
+        DWORD readBytes = 0;
+        if (!ReadFile(h, chunk.data(), static_cast<DWORD>(chunk.size()), &readBytes, nullptr) || readBytes == 0) {
+            break;
+        }
+        window.append(chunk.data(), readBytes);
+        if (window.find(kNeedle) != std::string::npos) {
+            found = true;
+            break;
+        }
+        // Keep the tail so a needle split across two chunks is still found.
+        window.erase(0, window.size() - (std::min)(window.size(), kNeedleLen - 1u));
+    }
+    CloseHandle(h);
+    return found;
+}
 
 PreviousLogStatus inspectPreviousSessionLog(const std::filesystem::path& logPath) {
     HANDLE h = CreateFileW(
@@ -179,7 +211,10 @@ PreviousLogStatus inspectPreviousSessionLog(const std::filesystem::path& logPath
     const bool endedCleanly =
         lastLine.find("] [SampVoice Plus] : Closing the SampVoice Plus v") != std::string::npos &&
         lastLine.find("clean exit,") != std::string::npos;
-    return endedCleanly ? PreviousLogStatus::Clean : PreviousLogStatus::Unclosed;
+    if (endedCleanly) {
+        return PreviousLogStatus::Clean;
+    }
+    return logContainsErrorLine(logPath) ? PreviousLogStatus::Unclosed : PreviousLogStatus::UnclosedNoErrors;
 }
 
 std::wstring sessionLogFileName(const std::wstring& wVer, std::uint32_t slot) {

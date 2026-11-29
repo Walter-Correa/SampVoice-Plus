@@ -14,9 +14,9 @@ Step-by-step guide for integrating the **SampVoice Plus** C SDK (`SampVoice-Plus
 `libsvplus_mobile.so` embeds the **SampVoice Plus** client (`v12`, `SVP1`) inside an Android SA-MP launcher using the same portable C++20 core (`svplus_client_core`) as the desktop `.asi`.
 
 * **Works with all SampVoice 3.x & Plus servers:** Legacy `v11` servers (CyberMor 3.x, AmyrAhmady) keep working automatically through standard `v11` fallback, and mobile players can speak with and hear PC `v11`, Android `v11`, and Plus `v12` players simultaneously.
-* **Unlocks SampVoice Plus features on Plus servers:** Adds client support for dynamic buttons for server-registered keys (`SvAddKey`), HUD speaker tags, stream colors and icons, server talk-mode policy (`toggle_allowed`), overhead voice-status icons, per-channel priority ducking, live stream name/color updates, and optional wall voice occlusion (within Android platform constraints).
+* **Unlocks SampVoice Plus features on Plus servers:** Adds client support for dynamic buttons for server-registered keys (`SvAddKey`), HUD speaker tags, stream colors and icons, server talk-mode policy (`toggle_allowed`, and since `1.6.0` per player with `voice_detection_allowed`), overhead voice-status icons, per-channel priority ducking, live stream name/color updates, optional wall voice occlusion (within Android platform constraints), and (since `1.6.0`) player voice effects, radio transmission clicks, RNNoise microphone noise suppression, and the voice detection talk mode.
 * **Works alongside server-wide features:** Server-side features — per-pair/timed mutes, channel priority ducking, and key-to-stream bindings (`SvBindKeyToStream`) — apply to every connected client, including `v11` launchers.
-* **Server detection:** The mobile SDK advertises `SV_CAP_MOBILE` (`1 << 4`) during the `SVP1` handshake so Pawn scripts can detect Plus mobile launchers and track `SV_STAT_MOBILE_PLAYERS`.
+* **Server detection:** The mobile SDK advertises `SV_CAP_MOBILE` (`1 << 4`), plus `SV_CAP_VOICE_EFFECTS` and `SV_CAP_RADIO_CLICKS` since `1.6.0`, during the `SVP1` handshake so Pawn scripts can detect Plus mobile launchers and track `SV_STAT_MOBILE_PLAYERS`.
 
 ---
 
@@ -138,6 +138,10 @@ void init_voice(RakClient* rak) {
     cfg.micro_gain           = 100;
     cfg.micro_noise_suppress = 1;
     cfg.talk_mode            = SVP_TALK_MODE_PUSH_TO_TALK;
+    /* A zeroed struct with the full struct_size turns every newer option off: set the 1.6.0 ones
+       you want (defaults when struct_size leaves them out: loud_guard 1, sensitivity 50). */
+    cfg.loud_guard                   = 1;
+    cfg.voice_activation_sensitivity = 50;
 
     svp_result_t rc = svp_create(&host, &cfg, &g_svp);
     if (rc != SVP_OK) {
@@ -280,7 +284,7 @@ svp_set_key_state(g_svp, vk_code, 1); /* Touch down */
 svp_set_key_state(g_svp, vk_code, 0); /* Touch up / touch cancel */
 ```
 
-Toggle talk mode (`SVP_TALK_MODE_TOGGLE`) is handled internally by `libsvplus_mobile.so` whenever `status.toggle_allowed != 0`; the launcher always passes physical touch press (`1`) and release (`0`).
+Toggle talk mode (`SVP_TALK_MODE_TOGGLE`) is handled internally by `libsvplus_mobile.so` whenever `status.toggle_allowed != 0`, and voice detection (`SVP_TALK_MODE_VOICE`, Step 10d) whenever `status.voice_detection_allowed != 0`; the launcher always passes physical touch press (`1`) and release (`0`). Since `1.6.0` servers grant both modes per player (`SvSetPlayerTalkModes`), so they can change during a session.
 
 ### Step 9: Handle Chat/Dialogs & App Backgrounding
 
@@ -296,7 +300,7 @@ svp_set_suspended(g_svp, 1); /* onPause() */
 svp_set_suspended(g_svp, 0); /* onResume() */
 ```
 
-As a safety net in `1.5.0+` (especially for script hosts without OS pause callbacks), if `svp_frame()` stops being called for `> 1 s` while connected, the SDK releases all held/toggled keys and pauses capture/playback until `svp_frame()` resumes. Hosts with Activity lifecycle events should still call `svp_set_suspended()` explicitly.
+As a safety net in `1.5.0+` (especially for script hosts without OS pause callbacks), if `svp_frame()` stops being called for `> 1 s` while connected, the SDK releases all held/toggled keys and pauses capture/playback until `svp_frame()` resumes. Hosts with Activity lifecycle events should still call `svp_set_suspended()` explicitly. Since `1.6.0`, `svp_set_suspended(g_svp, 1)` also stops the microphone monitor.
 
 ### Step 10: Query Status, Active Speakers, My Streams & Voice Icons
 
@@ -310,7 +314,8 @@ if (svp_get_status(g_svp, &st) == SVP_OK) {
        st.transmitting, st.input_level (0.0..1.0), st.server_muted, st.toggle_allowed,
        st.nearby_list_enabled, st.occlusion_enabled, st.latency_ms (<0 if unknown),
        st.server_endpoint, st.keys_generation, st.speakers_generation,
-       st.audio_ready (1.5.0+, only written when struct_size >= V2) */
+       st.audio_ready (1.5.0+, only written when struct_size >= V2),
+       st.mic_monitor (1.6.0+, 1 while svp_set_mic_monitor() playback is active) */
 }
 
 /* Array calls: ALWAYS set element 0's struct_size before calling! */
@@ -320,7 +325,7 @@ uint32_t speaker_count = 0;
 if (svp_get_speakers(g_svp, speakers, 32, &speaker_count) == SVP_OK) {
     for (uint32_t i = 0; i < speaker_count && i < 32; ++i) {
         /* speakers[i].player_name, stream_name, stream_color (0xAARRGGBB),
-           icon_id (SVP_ICON_*), blocked, tag_count, tags[0..tag_count-1].{color, name} (UTF-8) */
+           icon_id (SVP_ICON_*; draw the speaker icon for unknown values), blocked, tag_count, tags[0..tag_count-1].{color, name} (UTF-8) */
     }
 }
 
@@ -342,6 +347,76 @@ if (svp_get_tx_stats(g_svp, &tx_stats) == SVP_OK) {
 }
 ```
 
+### Step 10b: Voice Effects & Microphone Monitor (`1.6.0+`)
+
+Offer the player's voice effect list (the PC shows it in `F11` → **Microphone**). The server decides who may use effects; the SDK applies effects heard from other players automatically.
+
+```c
+svp_voice_effect_state_t fx = {0};
+fx.struct_size = sizeof(svp_voice_effect_state_t);
+if (svp_get_voice_effect_state(g_svp, &fx) == SVP_OK) {
+    int can_choose = fx.supported && fx.allowed && !fx.locked;
+    for (uint8_t id = 0; id < svp_get_voice_effect_count(); ++id) {
+        const char* name = svp_get_voice_effect_name(id);      /* English; localize as you like */
+        int unlocked = (id == SVP_VOICE_EFFECT_NONE) || (fx.allowed_mask & (1u << id));
+        /* Draw name; disable it unless can_choose && unlocked; highlight fx.selected (or fx.current when locked). */
+    }
+    /* !fx.supported -> "This server does not offer voice effects."
+       !fx.allowed  -> "You do not have permission to apply effects to your voice on this server yet."
+       fx.locked    -> "The server applied the <fx.current> effect to your voice." */
+}
+
+svp_set_voice_effect(g_svp, SVP_VOICE_EFFECT_ROBOT); /* on tap; the choice lasts for this session only */
+svp_set_mic_monitor(g_svp, 1);                       /* "Listen to my microphone" (recommend headphones) */
+```
+
+* The choice lasts for the current game session only: the SDK resets it to none when the player disconnects, and the server resets it to none as soon as it blocks that effect (or all effects). Always draw the list from `fx.selected` and do **not** persist the choice.
+* The monitor plays the decoded microphone with the effect the server reports in `fx.current`, so the player hears exactly what others hear.
+* Expose `cfg.disable_others_effects` (Step 11) as *"Disable voice effects on other players"* (default off).
+
+### Step 10c: Recent Speakers & Listening Options (`1.6.0+`)
+
+Offer a *"Recent"* list next to the player list (the PC shows it in `F11` → **Players** → **Recent**), so players can block or quiet someone they did not identify in time, even after that player left:
+
+```c
+svp_recent_speaker_t recent[10];
+memset(recent, 0, sizeof(recent));
+recent[0].struct_size = sizeof(svp_recent_speaker_t);
+uint32_t recent_count = 0;
+uint64_t recent_gen = 0;
+if (svp_get_recent_speakers(g_svp, recent, 10, &recent_count, &recent_gen) == SVP_OK) {
+    for (uint32_t i = 0; i < recent_count && i < 10; ++i) {
+        /* recent[i].speaking   -> "speaking" (green), else "<seconds_ago> s ago" / "<seconds_ago / 60> min ago"
+           recent[i].connected  -> 0: show "left" and hide player_id (it may belong to someone else now)
+           recent[i].blocked    -> show "Unblock" instead of "Block"
+           Block / volume buttons build svp_player_entry_t from recent[i].player_name (Step 11). */
+    }
+}
+```
+
+* Redraw when `recent_gen` changes, and refresh the *"... ago"* text on a timer (`seconds_ago` keeps counting without changing the generation). The list holds up to 10 players heard in the last 10 minutes on the current server and empties when the session ends.
+* Expose the new `svp_config_t` options (Step 11): `loud_guard` as *"Loud voice protection"* (default on), `realistic_3d` as *"Realistic 3D audio (headphones)"* (default off), and `mic_beep` as *"Beep when the microphone opens and closes"* (default off).
+* `listener_noise_suppress` (default `0` in the SDK) runs RNNoise on incoming voices that carry background noise; it costs more CPU on phones, so offer it as an option.
+
+### Step 10d: Voice Detection Talk Mode (`1.6.0+`)
+
+With `cfg.talk_mode = SVP_TALK_MODE_VOICE`, the SDK listens to the microphone and holds one of the server's keys while the player speaks (RNNoise speech detection, about `150 ms` of audio from before the detection sent too, released `600 ms` after the last word). The server sees a normal key press. It only runs where the server allows it for this player; otherwise the SDK uses push-to-talk and keeps your setting.
+
+```c
+svp_status_t st = {0};
+st.struct_size = sizeof(svp_status_t);
+svp_get_status(g_svp, &st);
+/* st.voice_detection_allowed -> enable the "Voice detection" talk mode option (gray it out when 0)
+   st.voice_detected          -> show "Voice detected: transmitting" while 1
+   st.voice_activation_key    -> the key it holds right now (0 = none, e.g. no key registered yet);
+                                 highlight that key's button (svp_get_key_states also reports it active) */
+```
+
+* Settings (Step 11): `voice_activation_sensitivity` (`0`–`100`, default `50`: raise it if words get cut, lower it if noise opens the microphone) and `voice_activation_key` (`0` = the first key the server registered, or a key from `svp_get_keys`).
+* Touch buttons keep working as push-to-talk while voice detection is on.
+* Recommend headphones: the phone's speaker can reopen the microphone. It costs the same RNNoise analysis as `micro_noise_suppress` (shared when that option is on).
+* Pause it with `svp_set_input_blocked(1)` while chat or a dialog is open, as for the other modes.
+
 `st.nearby_list_enabled` controls whether the launcher's player list offers the nearby-players filter. Voice-status icons follow `svp_get_player_voice_state()`, which already respects the server's `voice_status` setting (returning `SVP_VOICE_STATE_OK` for everyone when disabled).
 
 ### Step 11: Update Settings & Launcher-Owned Per-Player Mutes/Volumes
@@ -357,9 +432,16 @@ cfg.local_volume         = 100; /* 0..200 */
 cfg.global_volume        = 100; /* 0..200 */
 cfg.micro_enable         = 1;
 cfg.micro_gain           = 100; /* 0..200% */
-cfg.micro_noise_suppress = 1;
+cfg.micro_noise_suppress = 1; /* RNNoise since 1.6.0 */
 cfg.talk_mode            = SVP_TALK_MODE_PUSH_TO_TALK;
 cfg.deafened             = 0;
+cfg.disable_others_effects = 0; /* 1.6.0+ (V2): 1 = hear others without voice effects, stream presets or DX8 */
+cfg.loud_guard           = 1; /* 1.6.0+ (V2): loud voice protection (limiter on every voice heard) */
+cfg.realistic_3d         = 0; /* 1.6.0+ (V2): headphone 3D (muffles voices behind / far away, wider pan) */
+cfg.mic_beep             = 0; /* 1.6.0+ (V2): local beep when transmission starts / stops */
+cfg.listener_noise_suppress = 0; /* 1.6.0+ (V2): RNNoise on incoming voices with background noise */
+cfg.voice_activation_sensitivity = 50; /* 1.6.0+ (V2): SVP_TALK_MODE_VOICE sensitivity, 0..100 */
+cfg.voice_activation_key = 0;     /* 1.6.0+ (V2): key held by voice detection, 0 = first registered key */
 svp_set_config(g_svp, &cfg);
 ```
 
@@ -400,7 +482,9 @@ Call `svp_destroy(g_svp)` once at shutdown. Ensure no other `svp_*` call for `g_
 | `svp_set_player_name`, `svp_clear_player` | Any thread | Staged lock-safely for deferred decoding inside `svp_frame()`. |
 | `svp_set_key_state`, `svp_set_input_blocked`, `svp_set_suspended` | Any thread | Lock-free / atomic updates. |
 | `svp_set_config`, `svp_set_player_entries` | Any thread | Atomic / synchronized snapshot swap. |
-| `svp_get_keys`, `svp_get_key_states`, `svp_get_status`, `svp_get_speakers`, `svp_get_my_streams`, `svp_get_player_voice_state`, `svp_get_tx_stats` | Any thread (UI/render) | Non-blocking snapshots into caller buffers. |
+| `svp_get_keys`, `svp_get_key_states`, `svp_get_status`, `svp_get_speakers`, `svp_get_recent_speakers`, `svp_get_my_streams`, `svp_get_player_voice_state`, `svp_get_tx_stats`, `svp_get_voice_effect_state` | Any thread (UI/render) | Non-blocking snapshots into caller buffers. |
+| `svp_set_voice_effect`, `svp_set_mic_monitor` | Any thread | Stores the request; network/audio work happens on the SDK threads. |
+| `svp_get_voice_effect_count`, `svp_get_voice_effect_name` | Any thread | Static data; no session needed. |
 
 ### Host Callbacks (`svp_host_t`)
 
@@ -435,7 +519,7 @@ Call `svp_destroy(g_svp)` once at shutdown. Ensure no other `svp_*` call for `g_
 * **Player positions:** `get_player_position` is queried for the target player of player-anchored streams (`SvCreateSLStreamAtPlayer` / `SvCreateDLStreamAtPlayer`). Return `0` when that player is not currently streamed in; the stream stays without a position until they stream back in.
 * **Binary compatibility (`struct_size`):**
   * Initialize `struct_size = sizeof(the_struct)` on every input/output struct (`>= V1` size, otherwise rejected with `SVP_ERR_INVALID_ARG`).
-  * For array parameters (`svp_set_player_entries`, `svp_get_speakers`, `svp_get_my_streams`), element `0`'s `struct_size` defines the **byte stride** used to step across all elements (`count > 0`).
+  * For array parameters (`svp_set_player_entries`, `svp_get_speakers`, `svp_get_recent_speakers`, `svp_get_my_streams`), element `0`'s `struct_size` defines the **byte stride** used to step across all elements (`count > 0`).
   * If a caller passes a struct larger than known by the compiled `.so`, trailing bytes beyond what the library understands are left untouched, and output `struct_size` reports bytes written by the library.
 
 ---
@@ -459,6 +543,7 @@ Call `svp_destroy(g_svp)` once at shutdown. Ensure no other `svp_*` call for `g_
 | **DX8 audio effects (`SvEffectCreate*`)** | `Parameq` (radio bandpass) and `Distortion` (megaphone/radio grit) **confirmed working on ReSA `1.1.8` `arm64-v8a`**. If any Android BASS build refuses another DX8 FX type (`BASS_ChannelSetFX`), playback continues cleanly without that effect and logs once per refused FX type. *(Remaining FX matrix **to be confirmed on device**.)* |
 | **Wall voice occlusion** | `is_line_of_sight_clear` occlusion **confirmed on ReSA `1.1.8` `arm64-v8a`** (buildings attenuate positional voices while global streams remain clear). |
 | **Microphone input & `RECORD_AUDIO` permission** | Default BASS capture (`BASS_RecordInit(-1)`) **confirmed on ReSA `1.1.8` `arm64-v8a`**. If permission is denied initially, capture retries every `2 s`. *(Runtime mid-game permission grant recovery verified in harness; **to be confirmed on device**.)* |
+| **SDK `1.6.0` additions** | Voice effect state/selection (`svp_get_voice_effect_state`, `svp_set_voice_effect`), player and stream voice effect playback DSP (`SvStreamSetVoiceEffect` presets need no host code), listener-side noise cleanup before effects (RNNoise, only for noisy voices with an effect: `~1 ms` per `100 ms` frame per such speaker on desktop, more on phones), `svp_set_mic_monitor`, `disable_others_effects`, radio clicks, RNNoise, `svp_get_recent_speakers`, `loud_guard`, `realistic_3d`, `mic_beep` and the voice detection talk mode (`SVP_TALK_MODE_VOICE`) **verified in harness (PC core build); to be confirmed on device**. |
 | **SDK `1.5.0` additions** | `svp_build_join_rpc()`, `svp_status_t.audio_ready`, `svp_get_key_states()`, `svp_get_tx_stats()`, and the `svp_frame()` `> 1 s` watchdog **confirmed on ReSA `1.1.8` `arm64-v8a`**; automatic camera `up` derivation **verified in harness; to be confirmed on device**. |
 
 ---
@@ -485,6 +570,7 @@ Call `svp_destroy(g_svp)` once at shutdown. Ensure no other `svp_*` call for `g_
 * **Identify Plus mobile clients in Pawn:** Check `SvGetPlusCapabilities(playerid) & SV_CAP_MOBILE` inside `OnPlayerVoiceReady`. *(Older launchers still using legacy Android `v11` report `0`.)*
 * **Monitor connected mobile count:** Read `stats[SV_STAT_MOBILE_PLAYERS]` from `SvGetServerStats(stats)`.
 * **Activation keys on Android:** Legacy `v11` Android launchers hardcode key `0x42` (`B`), whereas launchers built with the **SampVoice Plus Android SDK** dynamically display buttons for every key registered via `SvAddKey(playerid, key)` and send exact key press/release packets.
+* **Talk modes (`1.6.0+`):** Toggle and voice detection are off for every player until the script allows them with `SvSetPlayerTalkModes(playerid, SV_TALK_MODE_TOGGLE | SV_TALK_MODE_VOICE)`; SDK `1.6.0` launchers follow both bits, older SDK launchers the toggle bit only, and legacy `v11` launchers neither.
 * **`FS_SampVoicePlus_Demo` initial state:** The repository demo filterscript starts with proximity, radio, and megaphone **OFF**; players enable features via `/voice` (which triggers `SvAddKey` for `B`, `N`, and `M`).
 
 ---
@@ -504,7 +590,7 @@ When driving `libsvplus_mobile.so` through a script loader or managed FFI bridge
 
 ## 13. Integration Test Checklist
 
-Run with a Windows PC running **`sampvoice.asi`** (`Plus 1.5.0+`, since earlier receivers could go silent when a speaker talked again within 5 s) and the server running **`FS_SampVoicePlus_Demo`** (`/voice`, `open.mp` or `SA-MP`):
+Run with a Windows PC running **`sampvoice.asi`** (`Plus 1.5.0+`, since earlier receivers could go silent when a speaker talked again within 5 s; items `17`–`22` need `1.6.0+` on the PC, the SDK, and the server) and the server running **`FS_SampVoicePlus_Demo`** (`/voice`, `open.mp` or `SA-MP`):
 
 | # | Test | Expected (`1–2` lines) |
 | :-: | :--- | :--- |
@@ -524,6 +610,12 @@ Run with a Windows PC running **`sampvoice.asi`** (`Plus 1.5.0+`, since earlier 
 | 14 | **Sustained Session Stability** | `5+` minutes of movement, speech, and stream transitions sustain zero `cbErrs` and near-zero queue drops with stable frame time. |
 | 15 | **Launcher Native Voice Left Enabled** | With the launcher's legacy voice left ON, `svp_build_join_rpc()` replaces the native `0xDEADBEEF` trailer, Plus `v12` connects (`Mobile:Yes`), and no native mic button appears. |
 | 16 | **Quick Re-Key** | Talk, release, and press again within `1–3 s`, `5–10` times on radio and proximity: the PC hears clean speech every time and each `Speaker ended` line shows `fresh=yes` and `stalls=0`. |
+| 17 | **Voice Effects** | On the server, `/voice` → `Voice effects` → allow your permission; the launcher list (Step 10b) enables. Pick `Robot`: the PC hears the robot voice on proximity and radio; `svp_set_mic_monitor(1)` plays the same effect locally. Revoking permission returns the PC listener to the normal voice and the launcher list to `None` (`fx.selected = 0`); granting it again keeps `None`. |
+| 18 | **Locked Effect & Opt-Out** | Force a locked `Muffled` effect from `/voice`: the list shows it locked and selections are ignored. With `disable_others_effects = 1`, a PC speaker using an effect (and the radio filter) is heard normally on the phone. |
+| 19 | **Radio Clicks** | Join a demo radio channel (clicks on by default): each transmission from the PC starts with a short chirp and ends with a squelch tail on the phone. |
+| 20 | **Recent Speakers** | Talk from the PC, then disconnect it: the launcher's *Recent* list (Step 10c) shows the PC player with `speaking = 1` while talking, then the seconds since, then `connected = 0`; blocking from that row silences the player after reconnecting. |
+| 21 | **Loud Voice Protection, 3D & Beep** | A PC player shouting into a maxed microphone sounds near normal loud speech with `loud_guard = 1` and at full level with `0`; with `realistic_3d = 1` a PC speaker behind the camera sounds muffled; with `mic_beep = 1` each talk press beeps locally. |
+| 22 | **Voice Detection** | With `talk_mode = SVP_TALK_MODE_VOICE`, `voice_detection_allowed` stays `0` until `/voice` → `Talk modes` allows it (then `1`); speaking then lights the key button (`voice_detected = 1`, `voice_activation_key` set) and the PC hears the first word; silence releases it after about `600 ms`. Cycling the demo back to push-only turns `voice_detection_allowed` to `0` and speech no longer transmits. |
 
 ---
 

@@ -545,6 +545,14 @@ void Stream::SendAttachStatePackets(
         const auto iconPkt = BuildIconPacket();
         adapter.SendControlPacket(playerId, iconPkt.Data(), iconPkt.Size());
     }
+    if (radioClicks_ && isPlus) {
+        const auto clicksPkt = BuildRadioClicksPacket();
+        adapter.SendControlPacket(playerId, clicksPkt.Data(), clicksPkt.Size());
+    }
+    if (voiceEffect_ != 0u && isPlus) {
+        const auto fxPkt = BuildVoiceEffectPacket();
+        adapter.SendControlPacket(playerId, fxPkt.Data(), fxPkt.Size());
+    }
 }
 
 void Stream::SendReattachSyncPackets(
@@ -1107,6 +1115,20 @@ ControlPacketBuffer Stream::BuildIconPacket() const {
     return ControlPacketBuffer::Create(protocol::ControlPacketType::PlusStreamIcon, pkt);
 }
 
+ControlPacketBuffer Stream::BuildRadioClicksPacket() const {
+    protocol::PlusStreamRadioClicksPacket pkt{};
+    pkt.stream = handle_;
+    pkt.enabled = radioClicks_ ? uint8_t{1} : uint8_t{0};
+    return ControlPacketBuffer::Create(protocol::ControlPacketType::PlusStreamRadioClicks, pkt);
+}
+
+ControlPacketBuffer Stream::BuildVoiceEffectPacket() const {
+    protocol::PlusStreamVoiceEffectPacket pkt{};
+    pkt.stream = handle_;
+    pkt.effect = voiceEffect_;
+    return ControlPacketBuffer::Create(protocol::ControlPacketType::PlusStreamVoiceEffect, pkt);
+}
+
 ControlPacketBuffer Stream::BuildInfoPacket() const {
     protocol::PlusStreamInfoPacket pkt{};
     pkt.stream = handle_;
@@ -1227,6 +1249,53 @@ void Stream::SetIcon(
     iconId_ = iconId;
     const auto packet = BuildIconPacket();
     const auto listeners = GetListenersSnapshot();
+    for (uint16_t pid : *listeners) {
+        if (pid < kMaxPlayers &&
+            plusFlags[pid].load(std::memory_order_acquire) &&
+            adapter.IsPlayerConnected(pid)) {
+            adapter.SendControlPacket(pid, packet.Data(), packet.Size());
+        }
+    }
+}
+
+void Stream::SetRadioClicks(
+    bool enabled,
+    IServerAdapter& adapter,
+    const std::array<std::atomic<bool>, kMaxPlayers>& plusFlags
+) {
+    if (radioClicks_ == enabled) {
+        return;
+    }
+    radioClicks_ = enabled;
+    const auto packet = BuildRadioClicksPacket();
+    const auto listeners = GetListenersSnapshot();
+    if (!listeners) {
+        return;
+    }
+    for (uint16_t pid : *listeners) {
+        if (pid < kMaxPlayers &&
+            plusFlags[pid].load(std::memory_order_acquire) &&
+            adapter.IsPlayerConnected(pid)) {
+            adapter.SendControlPacket(pid, packet.Data(), packet.Size());
+        }
+    }
+}
+
+void Stream::SetVoiceEffect(
+    uint8_t effect,
+    IServerAdapter& adapter,
+    const std::array<std::atomic<bool>, kMaxPlayers>& plusFlags
+) {
+    if (!protocol::IsValidVoiceEffect(effect) || voiceEffect_ == effect) {
+        return;
+    }
+    voiceEffect_ = effect;
+    // Plus clients older than 1.6.0 ignore the unknown packet type.
+    const auto packet = BuildVoiceEffectPacket();
+    const auto listeners = GetListenersSnapshot();
+    if (!listeners) {
+        return;
+    }
     for (uint16_t pid : *listeners) {
         if (pid < kMaxPlayers &&
             plusFlags[pid].load(std::memory_order_acquire) &&

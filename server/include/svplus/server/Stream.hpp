@@ -284,6 +284,23 @@ public:
     );
     protocol::StreamIconId GetIcon() const noexcept { return iconId_; }
 
+    void SetRadioClicks(
+        bool enabled,
+        IServerAdapter& adapter,
+        const std::array<std::atomic<bool>, kMaxPlayers>& plusFlags
+    );
+    bool GetRadioClicks() const noexcept { return radioClicks_; }
+
+    // Voice effect preset (protocol::VoiceEffectId) applied by Plus 1.6.0+ listeners to every
+    // voice on this stream; those listeners then skip the stream's DX8 effects (older clients
+    // keep hearing the DX8 effects, so scripts can keep both as a fallback).
+    void SetVoiceEffect(
+        uint8_t effect,
+        IServerAdapter& adapter,
+        const std::array<std::atomic<bool>, kMaxPlayers>& plusFlags
+    );
+    uint8_t GetVoiceEffect() const noexcept { return voiceEffect_; }
+
     // Parameter management
     bool SetParameter(uint32_t parameterId, float value, IServerAdapter& adapter, const std::array<float, kMaxPlayers>* bestActiveDuckFactors = nullptr);
     bool ResetParameter(uint32_t parameterId, IServerAdapter& adapter, const std::array<float, kMaxPlayers>* bestActiveDuckFactors = nullptr);
@@ -338,6 +355,8 @@ private:
     );
 
     ControlPacketBuffer BuildIconPacket() const;
+    ControlPacketBuffer BuildRadioClicksPacket() const;
+    ControlPacketBuffer BuildVoiceEffectPacket() const;
     ControlPacketBuffer BuildInfoPacket() const;
     void RebuildCreatePackets();
     void SendAttachStatePackets(uint16_t playerId, bool isPlus, IServerAdapter& adapter, float listenerDuckFactor = 1.0f) const;
@@ -367,6 +386,8 @@ private:
     uint32_t rawColor_{0};
     uint32_t color_{0};
     protocol::StreamIconId iconId_{protocol::StreamIconId::Speaker};
+    bool radioClicks_{false};
+    uint8_t voiceEffect_{0};
     std::string name_;
 
     ControlPacketBuffer packetCreate_;

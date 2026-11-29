@@ -224,6 +224,50 @@ void PlaybackEngine::deleteEffect(std::uint32_t streamId, std::uint32_t effectId
     }
 }
 
+void PlaybackEngine::setStreamRadioClicks(std::uint32_t streamId, bool enabled) {
+    std::shared_ptr<AudioStream> stream;
+    {
+        std::lock_guard lock(mutex_);
+        if (auto it = streams_.find(streamId); it != streams_.end()) {
+            stream = it->second;
+        }
+    }
+    if (stream) {
+        stream->setRadioClicks(enabled);
+    }
+}
+
+void PlaybackEngine::setStreamVoiceEffect(std::uint32_t streamId, std::uint8_t effect) {
+    std::shared_ptr<AudioStream> stream;
+    {
+        std::lock_guard lock(mutex_);
+        if (auto it = streams_.find(streamId); it != streams_.end()) {
+            stream = it->second;
+        }
+    }
+    if (stream) {
+        stream->setVoiceEffect(effect);
+    }
+}
+
+void PlaybackEngine::setPlayerVoiceEffect(std::uint16_t playerId, std::uint8_t effect) noexcept {
+    if (playerId >= kMaxPlayerSlots) {
+        return;
+    }
+    const std::uint8_t sanitized = protocol::IsValidVoiceEffect(effect) ? effect : std::uint8_t{0};
+    playerVoiceFx_[playerId].store(sanitized, std::memory_order_release);
+}
+
+std::uint8_t PlaybackEngine::playerVoiceEffect(std::uint16_t playerId) const noexcept {
+    return (playerId < kMaxPlayerSlots) ? playerVoiceFx_[playerId].load(std::memory_order_acquire) : std::uint8_t{0};
+}
+
+void PlaybackEngine::clearPlayerVoiceEffects() noexcept {
+    for (auto& fx : playerVoiceFx_) {
+        fx.store(0u, std::memory_order_relaxed);
+    }
+}
+
 void PlaybackEngine::setCurrentServerEndpoint(std::string_view endpoint) {
     {
         std::lock_guard lk(serverMutex_);
@@ -350,7 +394,9 @@ void PlaybackEngine::onVoicePacket(std::uint32_t streamId,
         packetsIgnored_.fetch_add(1, std::memory_order_relaxed);
     }
 
+    const bool othersFxDisabled = cfg.disableOthersVoiceEffects;
     stream->setDropCounter(&packetsDropped_);
+    stream->setListenerOptions(cfg.soundLoudGuard, cfg.soundRealistic3d, cfg.soundNoiseSuppress);
     stream->pushVoiceFrame(
         speakerId,
         seq,
@@ -360,7 +406,9 @@ void PlaybackEngine::onVoicePacket(std::uint32_t streamId,
         cfg.soundEnable,
         muted,
         cfg.soundFilter,
-        cfg.soundBalancer);
+        cfg.soundBalancer,
+        othersFxDisabled ? std::uint8_t{0} : playerVoiceEffect(speakerId),
+        !othersFxDisabled);
 }
 
 void PlaybackEngine::onSpeakerEnd(std::uint32_t streamId, std::uint16_t speakerId) {
@@ -386,7 +434,12 @@ void PlaybackEngine::resetAll() {
         speakerQueue_.clear();
         muteCache_.fill(MuteCacheEntry{});
         streamCountAtomic_.store(0, std::memory_order_release);
+        clearPlayerVoiceEffects();
         activeSpeakerCountAtomic_.store(0, std::memory_order_release);
+    }
+    {
+        std::lock_guard recentLock(recentMutex_);
+        recentSpeakers_.clear();
     }
     {
         std::lock_guard spLock(spatialMutex_);
@@ -792,6 +845,7 @@ void PlaybackEngine::tick(const CoreConfig& cfg, bool /*voiceOcclusionEnabled*/)
         protocol::StreamIconId streamIcon = protocol::StreamIconId::Speaker;
         std::uint32_t streamColor = 0u;
         const float effectiveMasterVol = (stream->kind() == StreamKind::Global) ? globalChanVol : localChanVol;
+        stream->setListenerOptions(cfg.soundLoudGuard, cfg.soundRealistic3d, cfg.soundNoiseSuppress);
         stream->tickAndCollectSpeakers(
             resolvedPos,
             posValid,
@@ -896,6 +950,10 @@ void PlaybackEngine::tick(const CoreConfig& cfg, bool /*voiceOcclusionEnabled*/)
         nextPublishedScratch_.assign(reconciled.begin(), reconciled.end());
         activeSpeakerCountAtomic_.store(nextPublishedScratch_.size(), std::memory_order_release);
     }
+    {
+        std::lock_guard recentLock(recentMutex_);
+        recentSpeakers_.update(nextPublishedScratch_, std::chrono::steady_clock::now(), tickGameState);
+    }
 
     if (nextPublishedScratch_ != prevPublishedScratch_) {
         for (const auto& cur : nextPublishedScratch_) {
@@ -927,6 +985,9 @@ void PlaybackEngine::tick(const CoreConfig& cfg, bool /*voiceOcclusionEnabled*/)
                 std::uint16_t maxPeak = 0;
                 double totalSumSq = 0.0;
                 std::uint64_t totalSamples = 0;
+                float guardMaxDb = 0.0f;
+                std::uint32_t nsFrames = 0;
+                std::uint32_t nsOnFrames = 0;
                 bool anyPlayed = false;
                 float bestVol = 0.0f;
                 bool sawVol = false;
@@ -958,6 +1019,9 @@ void PlaybackEngine::tick(const CoreConfig& cfg, bool /*voiceOcclusionEnabled*/)
                         }
                         totalSumSq   += st.sumSq;
                         totalSamples += st.sampleCount;
+                        guardMaxDb    = (std::max)(guardMaxDb, st.guardMaxDb);
+                        nsFrames     += st.nsFrames;
+                        nsOnFrames   += st.nsOnFrames;
                         anyPlayed     = anyPlayed || st.played;
                         if (!sawVol || st.lastAppliedVol > bestVol) {
                             bestVol = st.lastAppliedVol;
@@ -988,9 +1052,16 @@ void PlaybackEngine::tick(const CoreConfig& cfg, bool /*voiceOcclusionEnabled*/)
                     }
                 }
 
+                // Share of the voice the incoming-voice denoiser cleaned ("off" when it did not run).
+                char nsBuf[16]{"off"};
+                if (nsFrames > 0u) {
+                    std::snprintf(nsBuf, sizeof(nsBuf), "%u%%",
+                                  static_cast<unsigned>((static_cast<std::uint64_t>(nsOnFrames) * 100u) / nsFrames));
+                }
+
                 SVPLUS_LOG_INF_CAT(
                     "audio",
-                    "Speaker ended: [%u] %s (stream='%s', pkts=%u, dec=%u, decErr=%u, plc=%u, stalls=%u, flush=%u, peak=%s, rms=%s, played=%s, vol=%.2f, freq=%.0f, fresh=%s)",
+                    "Speaker ended: [%u] %s (stream='%s', pkts=%u, dec=%u, decErr=%u, plc=%u, stalls=%u, flush=%u, peak=%s, rms=%s, loudGuard=-%.1fdB, denoise=%s, played=%s, vol=%.2f, freq=%.0f, fresh=%s)",
                     static_cast<unsigned>(prev.playerId),
                     prev.playerName.c_str(),
                     bestStreamName.c_str(),
@@ -1002,6 +1073,8 @@ void PlaybackEngine::tick(const CoreConfig& cfg, bool /*voiceOcclusionEnabled*/)
                     static_cast<unsigned>(totalFlushes),
                     peakBuf,
                     rmsBuf,
+                    static_cast<double>(guardMaxDb),
+                    nsBuf,
                     anyPlayed ? "yes" : "no",
                     static_cast<double>(bestVol),
                     static_cast<double>(bestFreq),
@@ -1059,6 +1132,14 @@ void PlaybackEngine::publishSpeakerSnapshotIfChanged(const std::vector<ActiveSpe
 std::shared_ptr<const std::vector<ActiveSpeakerInfo>> PlaybackEngine::activeSpeakersSnapshot() const {
     std::lock_guard snapLock(speakerSnapshotMutex_);
     return publishedSpeakers_;
+}
+
+std::vector<RecentSpeakerInfo> PlaybackEngine::recentSpeakersSnapshot(std::uint64_t* outGeneration) const {
+    std::lock_guard recentLock(recentMutex_);
+    if (outGeneration) {
+        *outGeneration = recentSpeakers_.generation();
+    }
+    return recentSpeakers_.entries();
 }
 
 } // namespace svplus::client::audio

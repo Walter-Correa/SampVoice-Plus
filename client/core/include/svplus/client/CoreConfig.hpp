@@ -17,10 +17,12 @@ inline constexpr int           kDefaultPlayerVolume  = 100;
 inline constexpr int           kMaxPlayerVolume      = 200;
 inline constexpr int           kDefaultMicroGain     = 100;
 inline constexpr int           kMaxMicroGain         = 200;
+inline constexpr int           kDefaultVoiceActivationSensitivity = 50;
 
 enum class TalkMode : std::uint8_t {
-    PushToTalk = 0,
-    Toggle     = 1,
+    PushToTalk      = 0,
+    Toggle          = 1,
+    VoiceActivation = 2, // speech holds an activation key down (where the server allows it)
 };
 
 enum class BlacklistScope : std::uint8_t {
@@ -53,13 +55,25 @@ struct CoreConfig {
     int  globalVolume{kDefaultGlobalVolume}; // 0 .. 200
     bool soundBalancer{false};              // compressor
     bool soundFilter{false};                // high-pass / speech clarity filter
+    bool soundLoudGuard{true};              // loud voice protection (per-voice limiter)
+    bool soundNoiseSuppress{true};          // RNNoise on incoming voices that carry background noise
+    bool soundRealistic3d{false};           // headphone 3D: muffles voices behind and far away, wider panning
 
     // Microphone capture
     bool        microEnable{true};
     int         microGain{kDefaultMicroGain}; // 0 .. 200 (%)
     std::string microDevice{};
     bool        microNoiseSuppress{true};
+    bool        microBeep{false};             // local beep when transmission starts / stops
     TalkMode    talkMode{TalkMode::PushToTalk};
+    // TalkMode::VoiceActivation: 0 .. 100 (higher reacts to quieter speech), and the activation
+    // key that speech holds down (0 = first key the server registered)
+    int          voiceActivationSensitivity{kDefaultVoiceActivationSensitivity};
+    std::uint8_t voiceActivationKey{0};
+
+    // Voice effects: true plays other players without player voice effects or stream effects
+    // (stream voice effect presets and DX8)
+    bool        disableOthersVoiceEffects{false};
 
     // Scoped player block & per-player volume lists
     std::vector<BlacklistEntry> blacklistEntries{};

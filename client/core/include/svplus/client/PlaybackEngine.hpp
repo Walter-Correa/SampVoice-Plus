@@ -1,6 +1,7 @@
 #pragma once
 
 #include "svplus/client/ActiveSpeakerQueue.hpp"
+#include "svplus/client/RecentSpeakers.hpp"
 #include "svplus/client/AudioStream.hpp"
 #include "svplus/client/CoreConfig.hpp"
 #include "svplus/client/Platform.hpp"
@@ -46,6 +47,13 @@ public:
                               std::uint32_t timeMs);
     void createEffect(std::uint32_t streamId, const StreamEffectSpec& spec);
     void deleteEffect(std::uint32_t streamId, std::uint32_t effectId);
+    void setStreamRadioClicks(std::uint32_t streamId, bool enabled);
+    void setStreamVoiceEffect(std::uint32_t streamId, std::uint8_t effect);
+
+    /// Player voice effect replicated by the server (PlusPlayerVoiceEffects); 0 = none.
+    void setPlayerVoiceEffect(std::uint16_t playerId, std::uint8_t effect) noexcept;
+    [[nodiscard]] std::uint8_t playerVoiceEffect(std::uint16_t playerId) const noexcept;
+    void clearPlayerVoiceEffects() noexcept;
 
     void onVoicePacket(std::uint32_t streamId,
                        std::uint16_t speakerId,
@@ -86,6 +94,10 @@ public:
     [[nodiscard]] std::uint64_t activeSpeakersGeneration() const noexcept {
         return speakersGeneration_.load(std::memory_order_acquire);
     }
+
+    /// "Recently talked" list (newest first, up to 10 players heard in the last 10 minutes on this
+    /// server). outGeneration changes whenever the list needs a redraw.
+    [[nodiscard]] std::vector<RecentSpeakerInfo> recentSpeakersSnapshot(std::uint64_t* outGeneration = nullptr) const;
 
     struct MetricsSnapshot {
         std::size_t   streamCount{0};
@@ -175,6 +187,9 @@ private:
     std::atomic<std::size_t>   streamCountAtomic_{0};
     std::atomic<std::size_t>   activeSpeakerCountAtomic_{0};
 
+    mutable std::mutex recentMutex_{};
+    RecentSpeakerLog   recentSpeakers_{};
+
     mutable std::mutex speakerSnapshotMutex_{};
     std::shared_ptr<const std::vector<ActiveSpeakerInfo>> publishedSpeakers_{
         std::make_shared<const std::vector<ActiveSpeakerInfo>>()};
@@ -185,6 +200,7 @@ private:
     std::shared_ptr<const SpatialSnapshot>          publishedSpatial_{};
     std::atomic<bool>                               listenerDisabled_{false};
     std::atomic<bool>                               deafened_{false};
+    std::array<std::atomic<std::uint8_t>, kMaxPlayerSlots> playerVoiceFx_{};
 
     // Main-thread reusable scratch buffers (only accessed by updateSpatialFromMainThread)
     std::vector<std::shared_ptr<AudioStream>>          spatialStreamsScratch_{};

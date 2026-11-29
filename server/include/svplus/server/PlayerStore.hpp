@@ -66,13 +66,15 @@ struct PlayerVoiceSlot {
 
     // Per-player control packet flood limiters (token buckets, isolated from UDP voice mutex):
     // PressKey/ReleaseKey: 20/s burst 20; PlusMicroState: 4/s burst 4; PlusTelemetryPing: 2/s burst 2;
-    // PlusVoiceLatency: 1/s burst 2.
+    // PlusVoiceLatency: 1/s burst 2; PlusVoiceEffectSelect: 4/s burst 4.
     enum class ControlBucketKind : uint8_t {
         KeyEvent = 0,
         MicroState = 1,
         TelemetryPing = 2,
-        VoiceLatency = 3
+        VoiceLatency = 3,
+        VoiceEffect = 4
     };
+    static constexpr std::size_t kControlBucketCount = 5;
     static constexpr double kKeyRateTokensPerSec     = 20.0;
     static constexpr double kKeyRateMaxBurst         = 20.0;
     static constexpr double kMicroRateTokensPerSec   = 4.0;
@@ -81,6 +83,8 @@ struct PlayerVoiceSlot {
     static constexpr double kPingRateMaxBurst        = 2.0;
     static constexpr double kLatencyRateTokensPerSec = 1.0;
     static constexpr double kLatencyRateMaxBurst     = 2.0;
+    static constexpr double kEffectRateTokensPerSec  = 4.0;
+    static constexpr double kEffectRateMaxBurst      = 4.0;
     static constexpr int    kControlFloodLogSec      = 10;
 
     struct ControlBucketState {
@@ -88,11 +92,12 @@ struct PlayerVoiceSlot {
         std::chrono::steady_clock::time_point lastRefill{};
     };
     std::mutex controlRateMutex;
-    std::array<ControlBucketState, 4> controlBuckets_{{
+    std::array<ControlBucketState, kControlBucketCount> controlBuckets_{{
         {kKeyRateMaxBurst, {}},
         {kMicroRateMaxBurst, {}},
         {kPingRateMaxBurst, {}},
-        {kLatencyRateMaxBurst, {}}
+        {kLatencyRateMaxBurst, {}},
+        {kEffectRateMaxBurst, {}}
     }};
     std::chrono::steady_clock::time_point lastControlDropLogTime{};
     uint64_t droppedControlPackets{0};
@@ -102,6 +107,23 @@ struct PlayerVoiceSlot {
     uint64_t droppedPingCount{0};
     uint64_t droppedMicroCount{0};
     uint64_t droppedLatencyCount{0};
+    uint64_t droppedEffectCount{0};
+
+    // Player voice effects (written on the main thread; atomics keep cross-thread reads safe).
+    // `voiceFxRequested` is the player's own selection, kept only while the script allows that
+    // effect (a blocked selection becomes 0, and revoking the permission or removing it from the
+    // mask resets it to 0); `voiceFxFromServer` means the script applied `voiceFxCurrent`
+    // (SvSetPlayerVoiceEffect) and `voiceFxLocked` keeps the player from replacing it.
+    std::atomic<bool>     voiceFxAllowed{false};
+    std::atomic<uint32_t> voiceFxMask{0xFFFFFFFFu};
+    std::atomic<uint8_t>  voiceFxCurrent{0};
+    std::atomic<uint8_t>  voiceFxRequested{0};
+    std::atomic<bool>     voiceFxLocked{false};
+    std::atomic<bool>     voiceFxFromServer{false};
+
+    // Talk modes the script allows for this player (SvSetPlayerTalkModes; protocol::kTalkMode* bits).
+    // Push-to-talk only until the script grants more; reset when the player leaves.
+    std::atomic<uint8_t>  talkModes{0x01u};
 
     bool ConsumeVoiceToken(std::chrono::steady_clock::time_point now, uint64_t& outDroppedToLog) noexcept;
     void ResetControlLimiter() noexcept;

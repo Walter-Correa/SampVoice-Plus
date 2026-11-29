@@ -409,7 +409,6 @@ bool ServerCore::Start(const ServerStartOptions& options) {
     legacyColorFormat_ = options.legacyColorFormat;
     voiceStatus_ = options.voiceStatus;
     nearbyList_ = options.nearbyList;
-    allowToggleMode_ = options.allowToggleMode;
     voiceOcclusion_ = options.voiceOcclusion;
     voiceStateConnected_.fill(false);
     lastSentVoiceState_.fill(static_cast<uint8_t>(protocol::PlayerVoiceState::Ok));
@@ -462,7 +461,7 @@ bool ServerCore::Start(const ServerStartOptions& options) {
     std::snprintf(
         cfgBuf,
         sizeof(cfgBuf),
-        "Effective config: port=%hu [%s] bind=%s [%s] threads=%u [%s] updaterate=%u ms [%s] legacy_color_format=%s [%s] voice_status=%s [%s] nearby_list=%s [%s] allow_toggle_mode=%s [%s] voice_occlusion=%s [%s]",
+        "Effective config: port=%hu [%s] bind=%s [%s] threads=%u [%s] updaterate=%u ms [%s] legacy_color_format=%s [%s] voice_status=%s [%s] nearby_list=%s [%s] voice_occlusion=%s [%s]",
         boundPort,
         options.portOrigin.c_str(),
         effectiveBindStr.c_str(),
@@ -477,8 +476,6 @@ bool ServerCore::Start(const ServerStartOptions& options) {
         options.voiceStatusOrigin.c_str(),
         nearbyList_ ? "true" : "false",
         options.nearbyListOrigin.c_str(),
-        allowToggleMode_ ? "true" : "false",
-        options.allowToggleModeOrigin.c_str(),
         voiceOcclusion_ ? "true" : "false",
         options.voiceOcclusionOrigin.c_str()
     );
@@ -894,7 +891,9 @@ void ServerCore::Tick() {
             capPkt.serverCapabilities = static_cast<uint32_t>(
                 protocol::PlusCapabilityFlags::AdaptiveJitter |
                 protocol::PlusCapabilityFlags::Telemetry |
-                protocol::PlusCapabilityFlags::VoiceLatency
+                protocol::PlusCapabilityFlags::VoiceLatency |
+                protocol::PlusCapabilityFlags::VoiceEffects |
+                protocol::PlusCapabilityFlags::RadioClicks
             );
             capPkt.recommendedFrameMs = protocol::kLegacyFrameMs;
             const auto capBuf = ControlPacketBuffer::Create(
@@ -923,6 +922,11 @@ void ServerCore::Tick() {
             if (voiceStatus_) {
                 SyncPlayerVoiceStateIfChanged(initPlayerId, initPlayerId);
                 SendVoiceStateSnapshot(initPlayerId);
+            }
+
+            if (ClientSupportsVoiceEffects(initPlayerId)) {
+                SendVoiceEffectState(initPlayerId);
+                SendVoiceEffectSnapshot(initPlayerId);
             }
         } else if (voiceStatus_) {
             SyncPlayerVoiceStateIfChanged(initPlayerId);
@@ -1239,6 +1243,17 @@ void ServerCore::HandleControlPacket(uint16_t playerId, const uint8_t* bytes, st
         std::memcpy(&p, payload, sizeof(p));
         ev.timeMs = p.latencyMs;
         bucket = PlayerVoiceSlot::ControlBucketKind::VoiceLatency;
+    } else if (type == protocol::ControlPacketType::PlusVoiceEffectSelect &&
+               hdr.length == sizeof(protocol::PlusVoiceEffectSelectPacket)) {
+        if (slot->clientProtocol.load(std::memory_order_acquire) < protocol::kPlusVersion ||
+            (slot->capabilities.load(std::memory_order_acquire) &
+             static_cast<uint32_t>(protocol::PlusCapabilityFlags::VoiceEffects)) == 0u) {
+            return;
+        }
+        protocol::PlusVoiceEffectSelectPacket p{};
+        std::memcpy(&p, payload, sizeof(p));
+        ev.keyId = protocol::IsValidVoiceEffect(p.effect) ? p.effect : uint8_t{0};
+        bucket = PlayerVoiceSlot::ControlBucketKind::VoiceEffect;
     } else {
         return;
     }
@@ -1286,6 +1301,13 @@ void ServerCore::DispatchControlEvent(const IncomingControlEvent& queuedEv) {
     }
     if (queuedEv.kind == IncomingControlEvent::Kind::VoiceUnmute) {
         adapter_.OnVoiceUnmute(queuedEv.playerId, queuedEv.flag);
+        return;
+    }
+    if (queuedEv.kind == IncomingControlEvent::Kind::VoiceEffectChange) {
+        adapter_.OnVoiceEffectChange(
+            queuedEv.playerId,
+            queuedEv.keyId,
+            static_cast<uint8_t>(queuedEv.timeMs & 0xFFu));
         return;
     }
 
@@ -1337,6 +1359,8 @@ void ServerCore::DispatchControlEvent(const IncomingControlEvent& queuedEv) {
                 mutableSlot->voiceLatencyMs.store(clamped, std::memory_order_release);
             }
         }
+    } else if (type == protocol::ControlPacketType::PlusVoiceEffectSelect) {
+        HandleVoiceEffectSelect(queuedEv.playerId, queuedEv.keyId);
     }
 }
 
@@ -1550,7 +1574,14 @@ void ServerCore::HandlePlayerDisconnect(uint16_t playerId) {
     ClearPairMutesForPlayer(playerId);
     deferredDeleteSink_.ClearPlayer(playerId);
     UntrackTimedMute(playerId);
+    uint8_t lastVoiceEffect = 0;
+    if (const auto* fxSlot = playerStore_.GetSlot(playerId)) {
+        lastVoiceEffect = fxSlot->voiceFxCurrent.load(std::memory_order_acquire);
+    }
     playerStore_.RegisterDisconnect(playerId);
+    if (lastVoiceEffect != 0u) {
+        BroadcastVoiceEffectEntry(playerId, 0u, playerId);
+    }
     if (auto* resetSlot = playerStore_.GetSlot(playerId)) {
         resetSlot->txPacketResetBase = SumPlayerTxPackets(playerId);
     }
@@ -2407,11 +2438,14 @@ void ServerCore::SendServerOptions(uint16_t playerId) {
         return;
     }
 
+    // Talk modes are per player: byte 2 keeps 1.2.0-1.5.x clients in line, byte 4 is the full set.
+    const uint8_t talkModes = protocol::SanitizeTalkModes(slot->talkModes.load(std::memory_order_acquire));
     const protocol::PlusServerOptionsPacket pkt{
         voiceStatus_ ? uint8_t{1} : uint8_t{0},
         nearbyList_ ? uint8_t{1} : uint8_t{0},
-        allowToggleMode_ ? uint8_t{1} : uint8_t{0},
-        voiceOcclusion_ ? uint8_t{1} : uint8_t{0}
+        (talkModes & protocol::kTalkModeToggle) != 0u ? uint8_t{1} : uint8_t{0},
+        voiceOcclusion_ ? uint8_t{1} : uint8_t{0},
+        talkModes
     };
     const auto buf = ControlPacketBuffer::Create(protocol::ControlPacketType::PlusServerOptions, pkt);
     adapter_.SendControlPacket(playerId, buf.Data(), buf.Size());
@@ -3696,6 +3730,290 @@ bool ServerCore::SvStreamSetIcon(uint32_t streamId, const std::string& iconName)
     stream->SetIcon(resolved, adapter_, playerStore_.PlusFlags());
     deferredDeleteSink_.MarkPendingDeletesOutdated(streamId);
     return true;
+}
+
+bool ServerCore::SvStreamSetRadioClicks(uint32_t streamId, bool enabled) {
+    const auto stream = streamPool_.Get(streamId);
+    if (!stream) {
+        return false;
+    }
+    stream->SetRadioClicks(enabled, adapter_, playerStore_.PlusFlags());
+    deferredDeleteSink_.MarkPendingDeletesOutdated(streamId);
+    return true;
+}
+
+bool ServerCore::SvStreamGetRadioClicks(uint32_t streamId) const {
+    const auto stream = streamPool_.Get(streamId);
+    return stream && stream->GetRadioClicks();
+}
+
+bool ServerCore::SvStreamSetVoiceEffect(uint32_t streamId, uint8_t effect) {
+    if (!protocol::IsValidVoiceEffect(effect)) {
+        return false;
+    }
+    const auto stream = streamPool_.Get(streamId);
+    if (!stream) {
+        return false;
+    }
+    stream->SetVoiceEffect(effect, adapter_, playerStore_.PlusFlags());
+    deferredDeleteSink_.MarkPendingDeletesOutdated(streamId);
+    return true;
+}
+
+uint8_t ServerCore::SvStreamGetVoiceEffect(uint32_t streamId) const {
+    const auto stream = streamPool_.Get(streamId);
+    return stream ? stream->GetVoiceEffect() : uint8_t{0};
+}
+
+// -----------------------------------------------------------------------------
+// Player Voice Effects
+// -----------------------------------------------------------------------------
+
+bool ServerCore::ClientSupportsVoiceEffects(uint16_t playerId) const noexcept {
+    if (playerId >= kMaxPlayers) {
+        return false;
+    }
+    const auto* slot = playerStore_.GetSlot(playerId);
+    return slot &&
+           slot->connected.load(std::memory_order_acquire) &&
+           slot->hasPlugin.load(std::memory_order_acquire) &&
+           slot->clientProtocol.load(std::memory_order_acquire) >= protocol::kPlusVersion &&
+           (slot->capabilities.load(std::memory_order_acquire) &
+            static_cast<uint32_t>(protocol::PlusCapabilityFlags::VoiceEffects)) != 0u &&
+           adapter_.IsPlayerConnected(playerId);
+}
+
+uint8_t ServerCore::ComputePlayerChoiceEffect(const PlayerVoiceSlot& slot) noexcept {
+    const uint8_t requested = slot.voiceFxRequested.load(std::memory_order_acquire);
+    if (!slot.voiceFxAllowed.load(std::memory_order_acquire) ||
+        !protocol::IsValidVoiceEffect(requested) ||
+        !protocol::IsVoiceEffectInMask(requested, slot.voiceFxMask.load(std::memory_order_acquire))) {
+        return 0u;
+    }
+    return requested;
+}
+
+void ServerCore::ApplyCurrentVoiceEffect(uint16_t playerId, uint8_t effect, const char* origin) {
+    auto* slot = playerStore_.GetSlot(playerId);
+    if (!slot) {
+        return;
+    }
+    const uint8_t previous = slot->voiceFxCurrent.exchange(effect, std::memory_order_acq_rel);
+    if (previous == effect) {
+        return;
+    }
+    log::Logger::Log(
+        log::Level::Debug,
+        "Player %hu voice effect %u -> %u (%s)",
+        playerId,
+        static_cast<unsigned>(previous),
+        static_cast<unsigned>(effect),
+        (origin && origin[0] != '\0') ? origin : "unknown"
+    );
+    BroadcastVoiceEffectEntry(playerId, effect);
+
+    IncomingControlEvent fxEv{};
+    fxEv.kind = IncomingControlEvent::Kind::VoiceEffectChange;
+    fxEv.playerId = playerId;
+    fxEv.keyId = previous;
+    fxEv.timeMs = effect;
+    EnqueueSyntheticControlEvent(fxEv);
+}
+
+void ServerCore::SendVoiceEffectState(uint16_t playerId) {
+    if (!ClientSupportsVoiceEffects(playerId)) {
+        return;
+    }
+    const auto* slot = playerStore_.GetSlot(playerId);
+    if (!slot) {
+        return;
+    }
+    protocol::PlusVoiceEffectStatePacket pkt{};
+    pkt.allowed     = slot->voiceFxAllowed.load(std::memory_order_acquire) ? uint8_t{1} : uint8_t{0};
+    pkt.locked      = slot->voiceFxLocked.load(std::memory_order_acquire) ? uint8_t{1} : uint8_t{0};
+    pkt.current     = slot->voiceFxCurrent.load(std::memory_order_acquire);
+    pkt.requested   = slot->voiceFxRequested.load(std::memory_order_acquire);
+    pkt.allowedMask = slot->voiceFxMask.load(std::memory_order_acquire);
+    const auto buf = ControlPacketBuffer::Create(protocol::ControlPacketType::PlusVoiceEffectState, pkt);
+    adapter_.SendControlPacket(playerId, buf.Data(), buf.Size());
+}
+
+void ServerCore::SendVoiceEffectSnapshot(uint16_t targetPlayerId) {
+    if (!ClientSupportsVoiceEffects(targetPlayerId)) {
+        return;
+    }
+    std::vector<protocol::PlusPlayerVoiceEffectEntry> entries;
+    for (uint16_t pid = 0; pid < static_cast<uint16_t>(kMaxPlayers); ++pid) {
+        const auto* slot = playerStore_.GetSlot(pid);
+        if (!slot || !slot->connected.load(std::memory_order_acquire)) {
+            continue;
+        }
+        const uint8_t effect = slot->voiceFxCurrent.load(std::memory_order_acquire);
+        if (effect != 0u) {
+            entries.push_back(protocol::PlusPlayerVoiceEffectEntry{pid, effect});
+        }
+    }
+    if (entries.empty()) {
+        return;
+    }
+    std::vector<uint8_t> payload;
+    std::size_t offset = 0;
+    while (offset < entries.size()) {
+        const std::size_t chunkCount = (std::min)(
+            entries.size() - offset,
+            protocol::kMaxVoiceEffectEntriesPerPacket
+        );
+        payload.resize(
+            sizeof(protocol::PlusPlayerVoiceEffectsPacket) +
+            chunkCount * sizeof(protocol::PlusPlayerVoiceEffectEntry)
+        );
+        const protocol::PlusPlayerVoiceEffectsPacket hdr{static_cast<uint16_t>(chunkCount)};
+        std::memcpy(payload.data(), &hdr, sizeof(hdr));
+        std::memcpy(
+            payload.data() + sizeof(hdr),
+            entries.data() + offset,
+            chunkCount * sizeof(protocol::PlusPlayerVoiceEffectEntry)
+        );
+        const auto buf = ControlPacketBuffer::CreateRaw(
+            protocol::ControlPacketType::PlusPlayerVoiceEffects,
+            payload.data(),
+            payload.size()
+        );
+        adapter_.SendControlPacket(targetPlayerId, buf.Data(), buf.Size());
+        offset += chunkCount;
+    }
+}
+
+void ServerCore::BroadcastVoiceEffectEntry(uint16_t subjectId, uint8_t effect, uint16_t skipPlayerId) {
+    std::array<uint8_t, sizeof(protocol::PlusPlayerVoiceEffectsPacket) + sizeof(protocol::PlusPlayerVoiceEffectEntry)> payload{};
+    const protocol::PlusPlayerVoiceEffectsPacket hdr{1u};
+    const protocol::PlusPlayerVoiceEffectEntry entry{subjectId, effect};
+    std::memcpy(payload.data(), &hdr, sizeof(hdr));
+    std::memcpy(payload.data() + sizeof(hdr), &entry, sizeof(entry));
+    const auto buf = ControlPacketBuffer::CreateRaw(
+        protocol::ControlPacketType::PlusPlayerVoiceEffects,
+        payload.data(),
+        payload.size()
+    );
+    for (uint16_t pid = 0; pid < static_cast<uint16_t>(kMaxPlayers); ++pid) {
+        if (pid == skipPlayerId || !ClientSupportsVoiceEffects(pid)) {
+            continue;
+        }
+        adapter_.SendControlPacket(pid, buf.Data(), buf.Size());
+    }
+}
+
+void ServerCore::HandleVoiceEffectSelect(uint16_t playerId, uint8_t effect) {
+    auto* slot = playerStore_.GetSlot(playerId);
+    if (!slot || !slot->connected.load(std::memory_order_acquire) || !ClientSupportsVoiceEffects(playerId)) {
+        return;
+    }
+    const uint8_t sanitized = protocol::IsValidVoiceEffect(effect) ? effect : uint8_t{0};
+    // A choice is kept only while the server allows that effect; anything else becomes none, and the
+    // state reply below puts the player's list back on "None".
+    const bool permitted =
+        sanitized == 0u ||
+        (slot->voiceFxAllowed.load(std::memory_order_acquire) &&
+         protocol::IsVoiceEffectInMask(sanitized, slot->voiceFxMask.load(std::memory_order_acquire)));
+    slot->voiceFxRequested.store(permitted ? sanitized : uint8_t{0}, std::memory_order_release);
+    if (!slot->voiceFxLocked.load(std::memory_order_acquire)) {
+        slot->voiceFxFromServer.store(false, std::memory_order_release);
+        ApplyCurrentVoiceEffect(playerId, ComputePlayerChoiceEffect(*slot), "player");
+    }
+    SendVoiceEffectState(playerId);
+}
+
+bool ServerCore::SvSetPlayerVoiceEffectsAllowed(uint16_t playerId, bool allowed, uint32_t mask) {
+    auto* slot = playerStore_.GetSlot(playerId);
+    if (!slot || !slot->hasPlugin.load(std::memory_order_acquire)) {
+        return false;
+    }
+    slot->voiceFxAllowed.store(allowed, std::memory_order_release);
+    slot->voiceFxMask.store(mask, std::memory_order_release);
+    const uint8_t requested = slot->voiceFxRequested.load(std::memory_order_acquire);
+    if (requested != 0u && (!allowed || !protocol::IsVoiceEffectInMask(requested, mask))) {
+        // Blocked: the player's choice goes back to none right away (their list shows "None"),
+        // so granting the permission again never brings an old effect back by itself.
+        slot->voiceFxRequested.store(0u, std::memory_order_release);
+    }
+    if (!slot->voiceFxLocked.load(std::memory_order_acquire) &&
+        !slot->voiceFxFromServer.load(std::memory_order_acquire)) {
+        ApplyCurrentVoiceEffect(playerId, ComputePlayerChoiceEffect(*slot), "permission");
+    }
+    SendVoiceEffectState(playerId);
+    return true;
+}
+
+bool ServerCore::SvGetPlayerVoiceEffectsAllowed(uint16_t playerId, uint32_t* outMask) const {
+    const auto* slot = playerStore_.GetSlot(playerId);
+    if (!slot || !slot->hasPlugin.load(std::memory_order_acquire)) {
+        if (outMask) {
+            *outMask = 0u;
+        }
+        return false;
+    }
+    if (outMask) {
+        *outMask = slot->voiceFxMask.load(std::memory_order_acquire);
+    }
+    return slot->voiceFxAllowed.load(std::memory_order_acquire);
+}
+
+bool ServerCore::SvSetPlayerTalkModes(uint16_t playerId, uint32_t modes) {
+    auto* slot = playerStore_.GetSlot(playerId);
+    if (!slot || !slot->connected.load(std::memory_order_acquire)) {
+        return false;
+    }
+    const uint8_t sanitized = protocol::SanitizeTalkModes(modes);
+    const uint8_t previous = slot->talkModes.exchange(sanitized, std::memory_order_acq_rel);
+    if (previous != sanitized) {
+        log::Logger::Log(
+            log::Level::Debug,
+            "Player %hu talk modes 0x%02X -> 0x%02X",
+            playerId,
+            static_cast<unsigned>(previous),
+            static_cast<unsigned>(sanitized)
+        );
+        // Before the voice handshake ends, the options go out with PluginInit instead.
+        if (slot->voiceReady.load(std::memory_order_acquire)) {
+            SendServerOptions(playerId);
+        }
+    }
+    return true;
+}
+
+int32_t ServerCore::SvGetPlayerTalkModes(uint16_t playerId) const {
+    const auto* slot = playerStore_.GetSlot(playerId);
+    if (!slot || !slot->connected.load(std::memory_order_acquire)) {
+        return 0;
+    }
+    return static_cast<int32_t>(protocol::SanitizeTalkModes(slot->talkModes.load(std::memory_order_acquire)));
+}
+
+bool ServerCore::SvSetPlayerVoiceEffect(uint16_t playerId, uint8_t effect, bool locked) {
+    auto* slot = playerStore_.GetSlot(playerId);
+    if (!slot || !slot->hasPlugin.load(std::memory_order_acquire) || !protocol::IsValidVoiceEffect(effect)) {
+        return false;
+    }
+    if (effect == 0u && !locked) {
+        // Release: drop any script effect and restore the player's own (permitted) selection.
+        slot->voiceFxLocked.store(false, std::memory_order_release);
+        slot->voiceFxFromServer.store(false, std::memory_order_release);
+        ApplyCurrentVoiceEffect(playerId, ComputePlayerChoiceEffect(*slot), "script_release");
+    } else {
+        slot->voiceFxLocked.store(locked, std::memory_order_release);
+        slot->voiceFxFromServer.store(true, std::memory_order_release);
+        ApplyCurrentVoiceEffect(playerId, effect, locked ? "script_locked" : "script");
+    }
+    SendVoiceEffectState(playerId);
+    return true;
+}
+
+int32_t ServerCore::SvGetPlayerVoiceEffect(uint16_t playerId) const {
+    const auto* slot = playerStore_.GetSlot(playerId);
+    if (!slot || !slot->hasPlugin.load(std::memory_order_acquire)) {
+        return 0;
+    }
+    return static_cast<int32_t>(slot->voiceFxCurrent.load(std::memory_order_acquire));
 }
 
 bool ServerCore::SvDeleteStream(uint32_t streamId) {

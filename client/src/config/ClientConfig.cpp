@@ -81,6 +81,14 @@ bool parseStrictIntInRange(std::string_view value, int minVal, int maxVal, int& 
     }
 }
 
+const char* talkModeName(svplus::client::TalkMode mode) noexcept {
+    switch (mode) {
+        case svplus::client::TalkMode::Toggle:          return "toggle";
+        case svplus::client::TalkMode::VoiceActivation: return "voice";
+        default:                                        return "push";
+    }
+}
+
 std::uint32_t parseUInt32(std::string_view value, std::uint32_t fallback) noexcept {
     try {
         size_t idx = 0;
@@ -637,6 +645,12 @@ bool ClientConfig::loadFromFile(const std::filesystem::path& path) {
             soundBalancer = parseBool(val, soundBalancer);
         } else if (key == "sound_filter") {
             soundFilter = parseBool(val, soundFilter);
+        } else if (key == "sound_noise_suppress") {
+            soundNoiseSuppress = parseBool(val, soundNoiseSuppress);
+        } else if (key == "sound_loud_guard") {
+            soundLoudGuard = parseBool(val, soundLoudGuard);
+        } else if (key == "sound_realistic_3d") {
+            soundRealistic3d = parseBool(val, soundRealistic3d);
         } else if (key == "deafen_hotkey") {
             const auto dvk = parseUInt32(val, kDefaultDeafenHotkey);
             deafenHotkey = (dvk <= 0xFE) ? dvk : kDefaultDeafenHotkey;
@@ -652,9 +666,20 @@ bool ClientConfig::loadFromFile(const std::filesystem::path& path) {
             microDevice = val;
         } else if (key == "micro_noise_suppress") {
             microNoiseSuppress = parseBool(val, microNoiseSuppress);
+        } else if (key == "micro_beep") {
+            microBeep = parseBool(val, microBeep);
+        } else if (key == "voice_activation_sensitivity") {
+            voiceActivationSensitivity = parseInt(val, voiceActivationSensitivity, 0, 100);
+        } else if (key == "voice_activation_key") {
+            const auto avk = parseUInt32(val, 0u);
+            voiceActivationKey = (avk <= 0xFE) ? static_cast<std::uint8_t>(avk) : std::uint8_t{0};
+        } else if (key == "disable_others_voice_effects") {
+            disableOthersVoiceEffects = parseBool(val, disableOthersVoiceEffects);
         } else if (key == "talk_mode") {
             if (equalsIgnoreCase(val, "toggle") || val == "1") {
                 talkMode = TalkMode::Toggle;
+            } else if (equalsIgnoreCase(val, "voice") || val == "2") {
+                talkMode = TalkMode::VoiceActivation;
             } else if (equalsIgnoreCase(val, "push") || equalsIgnoreCase(val, "ptt") || val == "0") {
                 talkMode = TalkMode::PushToTalk;
             }
@@ -696,6 +721,12 @@ bool ClientConfig::saveToFile(const std::filesystem::path& path) const {
     } else {
         std::snprintf(deafenHexKey, sizeof(deafenHexKey), "0x%02X", static_cast<unsigned>(deafenHotkey));
     }
+    char voiceHexKey[16];
+    if (voiceActivationKey == 0) {
+        std::snprintf(voiceHexKey, sizeof(voiceHexKey), "0");
+    } else {
+        std::snprintf(voiceHexKey, sizeof(voiceHexKey), "0x%02X", static_cast<unsigned>(voiceActivationKey));
+    }
 
     auto fmtTwoDec = [](float v, float minV, float maxV) {
         const float snapped = std::round(std::clamp(v, minV, maxV) * 100.0f) / 100.0f;
@@ -736,13 +767,20 @@ bool ClientConfig::saveToFile(const std::filesystem::path& path) const {
         << "global_volume=" << std::clamp(globalVolume, 0, kMaxChannelVolume) << "\n"
         << "sound_balancer=" << (soundBalancer ? 1 : 0) << "\n"
         << "sound_filter=" << (soundFilter ? 1 : 0) << "\n"
+        << "sound_noise_suppress=" << (soundNoiseSuppress ? 1 : 0) << "\n"
+        << "sound_loud_guard=" << (soundLoudGuard ? 1 : 0) << "\n"
+        << "sound_realistic_3d=" << (soundRealistic3d ? 1 : 0) << "\n"
         << "deafen_hotkey=" << deafenHexKey << "\n"
         << "\n[microphone]\n"
         << "micro_enable=" << (microEnable ? 1 : 0) << "\n"
         << "micro_gain=" << std::clamp(microGain, 0, kMaxMicroGain) << "\n"
         << "micro_device=" << microDevice << "\n"
         << "micro_noise_suppress=" << (microNoiseSuppress ? 1 : 0) << "\n"
-        << "talk_mode=" << (talkMode == TalkMode::Toggle ? "toggle" : "push") << "\n"
+        << "micro_beep=" << (microBeep ? 1 : 0) << "\n"
+        << "talk_mode=" << talkModeName(talkMode) << "\n"
+        << "voice_activation_sensitivity=" << std::clamp(voiceActivationSensitivity, 0, 100) << "\n"
+        << "voice_activation_key=" << voiceHexKey << "\n"
+        << "disable_others_voice_effects=" << (disableOthersVoiceEffects ? 1 : 0) << "\n"
         << "\n[blacklist]\n"
         << "; <player> | <server name> | <IP>:<port> | <server or all>\n";
 
@@ -778,17 +816,20 @@ bool ClientConfig::saveToFile(const std::filesystem::path& path) const {
 void ClientConfig::logLoadedSummary(const std::filesystem::path& path) const {
     SVPLUS_LOG_INF_CAT(
         "config",
-        "Loaded config '%s': lang=%s, hotkey=0x%02X, sound=%s(%d%% local=%d%% global=%d%% bal=%d filt=%d deafenKey=0x%02X), "
-        "mic=%s(%d%% ns=%d mode=%s dev='%s'), blacklist=%zu entry(ies), player_volume=%zu entry(ies), hud(list=%d hdr=%d bg=%d@%d%% max=%d scale=%.2f | "
+        "Loaded config '%s': lang=%s, hotkey=0x%02X, sound=%s(%d%% local=%d%% global=%d%% bal=%d filt=%d ns=%d loudGuard=%d 3d=%d deafenKey=0x%02X), "
+        "mic=%s(%d%% ns=%d beep=%d mode=%s vad=%d key=0x%02X dev='%s'), othersFx=%s, blacklist=%zu entry(ies), player_volume=%zu entry(ies), hud(list=%d hdr=%d bg=%d@%d%% max=%d scale=%.2f | "
         "mic=%d scale=%.2f | overhead=%d@%d%% height=%dpx iconScale=%.2f)",
         path.filename().string().c_str(),
         language.c_str(),
         static_cast<unsigned>(menuHotkey),
         soundEnable ? "on" : "off", soundVolume, localVolume, globalVolume,
-        soundBalancer ? 1 : 0, soundFilter ? 1 : 0, static_cast<unsigned>(deafenHotkey),
-        microEnable ? "on" : "off", microGain, microNoiseSuppress ? 1 : 0,
-        talkMode == TalkMode::Toggle ? "toggle" : "push",
+        soundBalancer ? 1 : 0, soundFilter ? 1 : 0, soundNoiseSuppress ? 1 : 0, soundLoudGuard ? 1 : 0,
+        soundRealistic3d ? 1 : 0,
+        static_cast<unsigned>(deafenHotkey),
+        microEnable ? "on" : "off", microGain, microNoiseSuppress ? 1 : 0, microBeep ? 1 : 0,
+        talkModeName(talkMode), voiceActivationSensitivity, static_cast<unsigned>(voiceActivationKey),
         microDevice.empty() ? "<default>" : microDevice.c_str(),
+        disableOthersVoiceEffects ? "off" : "on",
         blacklistEntries.size(),
         playerVolumeEntries.size(),
         showSpeakerList ? 1 : 0, speakerListHeader ? 1 : 0, speakerListBg ? 1 : 0,
@@ -842,6 +883,9 @@ void ClientConfig::logConfigDiff(const ClientConfig& previous) const {
     diffInt("global_volume", previous.globalVolume, globalVolume);
     diffBool("sound_balancer", previous.soundBalancer, soundBalancer);
     diffBool("sound_filter", previous.soundFilter, soundFilter);
+    diffBool("sound_noise_suppress", previous.soundNoiseSuppress, soundNoiseSuppress);
+    diffBool("sound_loud_guard", previous.soundLoudGuard, soundLoudGuard);
+    diffBool("sound_realistic_3d", previous.soundRealistic3d, soundRealistic3d);
     if (previous.deafenHotkey != deafenHotkey) {
         SVPLUS_LOG_INF_CAT("config", "Changed deafen_hotkey: 0x%02X -> 0x%02X",
                            static_cast<unsigned>(previous.deafenHotkey),
@@ -855,10 +899,17 @@ void ClientConfig::logConfigDiff(const ClientConfig& previous) const {
                            microDevice.empty() ? "<default>" : microDevice.c_str());
     }
     diffBool("micro_noise_suppress", previous.microNoiseSuppress, microNoiseSuppress);
+    diffBool("micro_beep", previous.microBeep, microBeep);
+    diffBool("disable_others_voice_effects", previous.disableOthersVoiceEffects, disableOthersVoiceEffects);
     if (previous.talkMode != talkMode) {
         SVPLUS_LOG_INF_CAT("config", "Changed talk_mode: %s -> %s",
-                           previous.talkMode == TalkMode::Toggle ? "toggle" : "push",
-                           talkMode == TalkMode::Toggle ? "toggle" : "push");
+                           talkModeName(previous.talkMode), talkModeName(talkMode));
+    }
+    diffInt("voice_activation_sensitivity", previous.voiceActivationSensitivity, voiceActivationSensitivity);
+    if (previous.voiceActivationKey != voiceActivationKey) {
+        SVPLUS_LOG_INF_CAT("config", "Changed voice_activation_key: 0x%02X -> 0x%02X",
+                           static_cast<unsigned>(previous.voiceActivationKey),
+                           static_cast<unsigned>(voiceActivationKey));
     }
     for (const auto& prev : previous.blacklistEntries) {
         const BlacklistEntry* cur = findOriginEntry(prev.playerName, prev.serverEndpoint);

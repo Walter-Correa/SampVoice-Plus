@@ -6,12 +6,16 @@
 #include "svplus/common/Crc32c.hpp"
 #include "svplus/common/Logger.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 
 namespace svplus::client::net {
 namespace {
+
+// Server bucket for PlusVoiceEffectSelect is 4/s (burst 4); stay just under it.
+constexpr auto kVoiceFxSelectMinInterval = std::chrono::milliseconds(260);
 
 std::int64_t steadyNowMs() noexcept {
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
@@ -232,6 +236,24 @@ void VoiceClient::sendKeyEvent(std::uint8_t vkCode, bool pressed) {
         return;
     }
     if (pressed) {
+        // Remember the press so the next speaker stream update tells which streams this key opens.
+        std::vector<std::uint32_t> baseline;
+        if (const auto current = localSpeakerStreamsSnapshot()) {
+            baseline.reserve(current->size());
+            for (const auto& tag : *current) {
+                baseline.push_back(tag.streamId);
+            }
+        }
+        const bool muted = audio::CaptureEngine::instance().isServerMuted();
+        {
+            std::lock_guard lock(keyStreamsMutex_);
+            pendingKey_         = vkCode;
+            ++keyPressCounter_;
+            pendingKeyTime_     = std::chrono::steady_clock::now();
+            pendingKeyBaseline_ = std::move(baseline);
+            pendingKeyLearned_  = false;
+            pendingKeyMuted_    = muted;
+        }
         const protocol::PressKeyPacket pkt{vkCode};
         (void)transport_->send(static_cast<std::uint16_t>(protocol::ControlPacketType::PressKey),
                                &pkt, sizeof(pkt));
@@ -330,11 +352,13 @@ void VoiceClient::handleControlPacket(std::uint16_t packetId, const std::uint8_t
             protocol::RemoveKeyPacket pkt{};
             std::memcpy(&pkt, data, sizeof(pkt));
             capture.removeActivationKey(pkt.keyId);
+            forgetKeyStreams(pkt.keyId);
             SVPLUS_LOG_INF_CAT("net", "Control[RemoveKey] vk=0x%02X", static_cast<unsigned>(pkt.keyId));
             break;
         }
         case CPT::RemoveAllKeys:
             capture.clearActivationKeys();
+            forgetKeyStreams(0u);
             SVPLUS_LOG_INF_CAT("net", "Control[RemoveAllKeys]");
             break;
         case CPT::CreateGStream: {
@@ -434,7 +458,10 @@ void VoiceClient::handleControlPacket(std::uint16_t packetId, const std::uint8_t
             const bool acceptsLatency =
                 (pkt.serverCapabilities & static_cast<std::uint32_t>(protocol::PlusCapabilityFlags::VoiceLatency)) != 0u;
             serverAcceptsVoiceLatency_.store(acceptsLatency, std::memory_order_release);
-            SVPLUS_LOG_INF_CAT("net", "Control[PlusCapabilities] flags=0x%X frameMs=%u",
+            voiceFxSupported_.store(
+                (pkt.serverCapabilities & static_cast<std::uint32_t>(protocol::PlusCapabilityFlags::VoiceEffects)) != 0u,
+                std::memory_order_release);
+            SVPLUS_LOG_INF_CAT("net", "Control[PlusCapabilities] SampVoice Plus server (voice protocol v12) flags=0x%X frameMs=%u",
                                pkt.serverCapabilities, pkt.recommendedFrameMs);
             break;
         }
@@ -514,6 +541,7 @@ void VoiceClient::handleControlPacket(std::uint16_t packetId, const std::uint8_t
                 }
                 SVPLUS_LOG_INF_CAT("net", "Local speaker streams: %s", desc.c_str());
             }
+            learnKeyStreams(parsed);
             break;
         }
         case CPT::PlusServerOptions: {
@@ -574,9 +602,119 @@ void VoiceClient::handleControlPacket(std::uint16_t packetId, const std::uint8_t
                                pkt.stream, pkt.color, name.c_str());
             break;
         }
+        case CPT::PlusVoiceEffectState: {
+            if (size < sizeof(protocol::PlusVoiceEffectStatePacket)) break;
+            protocol::PlusVoiceEffectStatePacket pkt{};
+            std::memcpy(&pkt, data, sizeof(pkt));
+            const std::uint8_t current   = protocol::IsValidVoiceEffect(pkt.current) ? pkt.current : std::uint8_t{0};
+            const std::uint8_t requested = protocol::IsValidVoiceEffect(pkt.requested) ? pkt.requested : std::uint8_t{0};
+            voiceFxSupported_.store(true, std::memory_order_release);
+            voiceFxAllowed_.store(pkt.allowed != 0, std::memory_order_release);
+            voiceFxLocked_.store(pkt.locked != 0, std::memory_order_release);
+            voiceFxCurrent_.store(current, std::memory_order_release);
+            voiceFxRequested_.store(requested, std::memory_order_release);
+            voiceFxMask_.store(pkt.allowedMask, std::memory_order_release);
+            capture.setMonitorVoiceEffect(current);
+            const bool firstState = !voiceFxStateReceived_.exchange(true, std::memory_order_acq_rel);
+            SVPLUS_LOG_INF_CAT("net", "Control[PlusVoiceEffectState] allowed=%u locked=%u current=%s requested=%s mask=0x%08X",
+                               static_cast<unsigned>(pkt.allowed != 0), static_cast<unsigned>(pkt.locked != 0),
+                               audio::voiceFxKey(current), audio::voiceFxKey(requested), pkt.allowedMask);
+            const std::uint8_t desired = voiceFxDesired_.load(std::memory_order_acquire);
+            if (firstState) {
+                // New voice session (reconnect within the same game session): send this session's choice.
+                if (desired != requested) {
+                    voiceFxSelectPending_.store(true, std::memory_order_release);
+                }
+            } else if (desired != requested && !voiceFxSelectPending_.load(std::memory_order_acquire)) {
+                // After the first sync the server owns the choice: it answers every selection and resets
+                // it to none when it blocks that effect (or all effects), so follow it (unless a newer
+                // choice is still waiting to be sent).
+                voiceFxDesired_.store(requested, std::memory_order_release);
+                SVPLUS_LOG_INF_CAT("net", "Voice effect choice set by the server: %s -> %s",
+                                   audio::voiceFxKey(desired), audio::voiceFxKey(requested));
+            }
+            break;
+        }
+        case CPT::PlusPlayerVoiceEffects: {
+            if (size < sizeof(protocol::PlusPlayerVoiceEffectsPacket)) break;
+            protocol::PlusPlayerVoiceEffectsPacket pkt{};
+            std::memcpy(&pkt, data, sizeof(pkt));
+            std::size_t off = sizeof(protocol::PlusPlayerVoiceEffectsPacket);
+            for (std::uint16_t i = 0; i < pkt.count; ++i) {
+                if (off + sizeof(protocol::PlusPlayerVoiceEffectEntry) > size) {
+                    break;
+                }
+                protocol::PlusPlayerVoiceEffectEntry entry{};
+                std::memcpy(&entry, data + off, sizeof(entry));
+                off += sizeof(entry);
+                playback.setPlayerVoiceEffect(entry.playerId, entry.effect);
+            }
+            if (pkt.count == 1u && size >= sizeof(pkt) + sizeof(protocol::PlusPlayerVoiceEffectEntry)) {
+                protocol::PlusPlayerVoiceEffectEntry entry{};
+                std::memcpy(&entry, data + sizeof(pkt), sizeof(entry));
+                SVPLUS_LOG_INF_CAT("net", "Control[PlusPlayerVoiceEffects] player=%u effect=%s",
+                                   static_cast<unsigned>(entry.playerId), audio::voiceFxKey(entry.effect));
+            } else {
+                SVPLUS_LOG_INF_CAT("net", "Control[PlusPlayerVoiceEffects] snapshot entries=%u",
+                                   static_cast<unsigned>(pkt.count));
+            }
+            break;
+        }
+        case CPT::PlusStreamRadioClicks: {
+            if (size < sizeof(protocol::PlusStreamRadioClicksPacket)) break;
+            protocol::PlusStreamRadioClicksPacket pkt{};
+            std::memcpy(&pkt, data, sizeof(pkt));
+            playback.setStreamRadioClicks(pkt.stream, pkt.enabled != 0);
+            SVPLUS_LOG_INF_CAT("net", "Control[PlusStreamRadioClicks] stream=0x%08X enabled=%u",
+                               pkt.stream, static_cast<unsigned>(pkt.enabled != 0));
+            break;
+        }
+        case CPT::PlusStreamVoiceEffect: {
+            if (size < sizeof(protocol::PlusStreamVoiceEffectPacket)) break;
+            protocol::PlusStreamVoiceEffectPacket pkt{};
+            std::memcpy(&pkt, data, sizeof(pkt));
+            if (!protocol::IsValidVoiceEffect(pkt.effect)) {
+                SVPLUS_LOG_WRN_CAT("net", "Control[PlusStreamVoiceEffect] stream=0x%08X invalid effect=%u ignored",
+                                   pkt.stream, static_cast<unsigned>(pkt.effect));
+                break;
+            }
+            playback.setStreamVoiceEffect(pkt.stream, pkt.effect);
+            SVPLUS_LOG_INF_CAT("net", "Control[PlusStreamVoiceEffect] stream=0x%08X effect=%s",
+                               pkt.stream, audio::voiceFxKey(pkt.effect));
+            break;
+        }
         default:
             break;
     }
+}
+
+VoiceClient::VoiceEffectState VoiceClient::voiceEffectState() const noexcept {
+    VoiceEffectState st{};
+    st.supported   = voiceFxSupported_.load(std::memory_order_acquire) && pluginInitialized_.load(std::memory_order_acquire);
+    st.allowed     = voiceFxAllowed_.load(std::memory_order_acquire);
+    st.locked      = voiceFxLocked_.load(std::memory_order_acquire);
+    st.current     = voiceFxCurrent_.load(std::memory_order_acquire);
+    st.requested   = voiceFxRequested_.load(std::memory_order_acquire);
+    st.allowedMask = voiceFxMask_.load(std::memory_order_acquire);
+    return st;
+}
+
+void VoiceClient::setDesiredVoiceEffect(std::uint8_t effect) noexcept {
+    const std::uint8_t sanitized = protocol::IsValidVoiceEffect(effect) ? effect : std::uint8_t{0};
+    const std::uint8_t prev = voiceFxDesired_.exchange(sanitized, std::memory_order_acq_rel);
+    if (prev != sanitized && voiceFxStateReceived_.load(std::memory_order_acquire)) {
+        voiceFxSelectPending_.store(true, std::memory_order_release); // sent from tick()
+    }
+}
+
+void VoiceClient::sendVoiceEffectSelect(std::uint8_t effect) noexcept {
+    if (!transport_) {
+        return;
+    }
+    const protocol::PlusVoiceEffectSelectPacket pkt{effect};
+    (void)transport_->send(static_cast<std::uint16_t>(protocol::ControlPacketType::PlusVoiceEffectSelect),
+                           &pkt, sizeof(pkt));
+    SVPLUS_LOG_INF_CAT("net", "Voice effect selection sent: %s", audio::voiceFxKey(effect));
 }
 
 void VoiceClient::tick(const CoreConfig& cfg, bool sampConnected) {
@@ -589,6 +727,9 @@ void VoiceClient::tick(const CoreConfig& cfg, bool sampConnected) {
         wasSampConnected_ = false;
         sampConnectTime_  = {};
         diagnosticState_.store(VoiceDiagnosticState::Idle, std::memory_order_release);
+        // Voice effects last for one game session: the next connection starts with none.
+        voiceFxDesired_.store(0u, std::memory_order_release);
+        voiceFxSelectPending_.store(false, std::memory_order_release);
         clearLocalSpeakerStreams();
         clearServerOptionsAndVoiceStates();
         if (hadSession) {
@@ -598,11 +739,32 @@ void VoiceClient::tick(const CoreConfig& cfg, bool sampConnected) {
     }
 
     const auto now = std::chrono::steady_clock::now();
+    if (!gameResponding_ && lastTickTime_.time_since_epoch().count() != 0 && now > lastTickTime_) {
+        // A frozen game cannot read the server's replies (they arrive with the game's own packets), so
+        // the time it spends frozen does not count towards "UDP unreachable" / "UDP lost".
+        const auto frozen = now - lastTickTime_;
+        if (serverInfoTime_.time_since_epoch().count() != 0) {
+            serverInfoTime_ += frozen;
+        }
+        if (udpDropStartTime_.time_since_epoch().count() != 0) {
+            udpDropStartTime_ += frozen;
+        }
+    }
+    lastTickTime_ = now;
     if (!wasSampConnected_) {
         wasSampConnected_    = true;
         sampConnectTime_     = now;
         serverInfoTime_      = {};
         keepAliveBackoffMs_  = 250;
+    }
+
+    // Voice effect selection: only the latest choice, spaced to the server's 4/s limit so none is dropped.
+    if (voiceFxSelectPending_.load(std::memory_order_acquire) &&
+        voiceFxStateReceived_.load(std::memory_order_acquire) &&
+        (now - lastVoiceFxSelectSent_) >= kVoiceFxSelectMinInterval &&
+        voiceFxSelectPending_.exchange(false, std::memory_order_acq_rel)) {
+        lastVoiceFxSelectSent_ = now;
+        sendVoiceEffectSelect(voiceFxDesired_.load(std::memory_order_acquire));
     }
 
     if (hasPendingConnect_.exchange(false, std::memory_order_acq_rel)) {
@@ -839,13 +1001,21 @@ bool VoiceClient::applyPlusServerOptionsPayload(const std::uint8_t* data, std::s
     }
     const bool voiceStatus     = (data[0] != 0);
     const bool nearbyList      = (data[1] != 0);
-    const bool allowToggleMode = (size >= 3u) ? (data[2] != 0) : true;
     const bool voiceOcclusion  = (size >= 4u) ? (data[3] != 0) : false;
+    // 1.6.0+ servers send this player's talk modes in byte 4; older servers only allow or block
+    // toggle (byte 2) and know nothing of voice detection, which then stays off.
+    const std::uint8_t talkModes = (size >= 5u)
+        ? protocol::SanitizeTalkModes(data[4])
+        : static_cast<std::uint8_t>(protocol::kTalkModePress |
+                                    (((size >= 3u) ? (data[2] != 0) : true) ? protocol::kTalkModeToggle : 0u));
+    const bool allowToggleMode     = (talkModes & protocol::kTalkModeToggle) != 0u;
+    const bool allowVoiceDetection = (talkModes & protocol::kTalkModeVoice) != 0u;
 
     const bool prevOcclusion = voiceOcclusion_.exchange(voiceOcclusion, std::memory_order_acq_rel);
     voiceStatusEnabled_.store(voiceStatus, std::memory_order_release);
     nearbyListEnabled_.store(nearbyList, std::memory_order_release);
     allowToggleMode_.store(allowToggleMode, std::memory_order_release);
+    allowVoiceDetection_.store(allowVoiceDetection, std::memory_order_release);
     if (!voiceStatus) {
         for (auto& st : playerVoiceStates_) {
             st.store(0u, std::memory_order_release);
@@ -853,11 +1023,12 @@ bool VoiceClient::applyPlusServerOptionsPayload(const std::uint8_t* data, std::s
     }
     SVPLUS_LOG_INF_CAT(
         "net",
-        "Control[PlusServerOptions] voice_status=%d nearby_list=%d allow_toggle_mode=%d voice_occlusion=%d",
+        "Control[PlusServerOptions] voice_status=%d nearby_list=%d voice_occlusion=%d talk_modes=push%s%s",
         voiceStatus ? 1 : 0,
         nearbyList ? 1 : 0,
-        allowToggleMode ? 1 : 0,
-        voiceOcclusion ? 1 : 0);
+        voiceOcclusion ? 1 : 0,
+        allowToggleMode ? "+toggle" : "",
+        allowVoiceDetection ? "+voice" : "");
     if (!prevOcclusion && voiceOcclusion) {
         SVPLUS_LOG_INF_CAT("audio", "voice occlusion enabled by server");
     }
@@ -868,17 +1039,143 @@ void VoiceClient::clearServerOptionsAndVoiceStates() noexcept {
     voiceStatusEnabled_.store(false, std::memory_order_release);
     nearbyListEnabled_.store(false, std::memory_order_release);
     allowToggleMode_.store(true, std::memory_order_release);
+    allowVoiceDetection_.store(false, std::memory_order_release);
     voiceOcclusion_.store(false, std::memory_order_release);
     for (auto& st : playerVoiceStates_) {
         st.store(0u, std::memory_order_release);
     }
+    voiceFxSupported_.store(false, std::memory_order_release);
+    voiceFxStateReceived_.store(false, std::memory_order_release);
+    voiceFxSelectPending_.store(false, std::memory_order_release);
+    voiceFxAllowed_.store(false, std::memory_order_release);
+    voiceFxLocked_.store(false, std::memory_order_release);
+    voiceFxCurrent_.store(0u, std::memory_order_release);
+    voiceFxRequested_.store(0u, std::memory_order_release);
+    voiceFxMask_.store(protocol::kVoiceEffectMaskAll, std::memory_order_release);
+    audio::PlaybackEngine::instance().clearPlayerVoiceEffects();
+    audio::CaptureEngine::instance().setMonitorVoiceEffect(0u);
 }
 
 void VoiceClient::clearLocalSpeakerStreams() {
-    std::lock_guard lock(localSpeakerStreamsMutex_);
-    if (!localSpeakerStreams_ || !localSpeakerStreams_->empty()) {
-        localSpeakerStreams_ = std::make_shared<const std::vector<LocalSpeakerStreamTag>>();
+    {
+        std::lock_guard lock(localSpeakerStreamsMutex_);
+        if (!localSpeakerStreams_ || !localSpeakerStreams_->empty()) {
+            localSpeakerStreams_ = std::make_shared<const std::vector<LocalSpeakerStreamTag>>();
+        }
     }
+    // A new session (or none): what keys open belongs to the previous server.
+    std::lock_guard lock(keyStreamsMutex_);
+    keyStreams_.clear();
+    pendingKey_ = 0;
+    pendingKeyBaseline_.clear();
+}
+
+namespace {
+
+/// Learned channels are matched by what the player sees (name and type), not by stream id: scripts
+/// often create a fresh stream per call or per interior with the same name.
+[[nodiscard]] bool sameChannel(const LocalSpeakerStreamTag& a, const LocalSpeakerStreamTag& b) noexcept {
+    return a.name == b.name && a.kind == b.kind;
+}
+
+} // namespace
+
+void VoiceClient::forgetKeyStreams(std::uint8_t vk) noexcept {
+    std::lock_guard lock(keyStreamsMutex_);
+    if (vk == 0u) {
+        keyStreams_.clear();
+        pendingKey_ = 0u;
+        return;
+    }
+    keyStreams_.erase(std::remove_if(keyStreams_.begin(), keyStreams_.end(),
+                                     [vk](const KeyStreamInfo& k) { return k.vk == vk; }),
+                      keyStreams_.end());
+    if (pendingKey_ == vk) {
+        pendingKey_ = 0u;
+    }
+}
+
+void VoiceClient::learnKeyStreams(const std::vector<LocalSpeakerStreamTag>& current) {
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard lock(keyStreamsMutex_);
+    // Keep learned colors current, and names too when a script renames the stream a key opened.
+    for (auto& info : keyStreams_) {
+        for (auto& learned : info.streams) {
+            for (const auto& tag : current) {
+                if (tag.streamId != learned.streamId) {
+                    continue;
+                }
+                const bool nameTaken = std::any_of(info.streams.begin(), info.streams.end(),
+                                                   [&](const LocalSpeakerStreamTag& s) {
+                                                       return &s != &learned && sameChannel(s, tag);
+                                                   });
+                if (!nameTaken) {
+                    learned = tag;
+                }
+            }
+        }
+    }
+    if (pendingKey_ == 0u || (now - pendingKeyTime_) > kKeyLearnWindow) {
+        return;
+    }
+    std::vector<LocalSpeakerStreamTag> added;
+    for (const auto& tag : current) {
+        if (std::find(pendingKeyBaseline_.begin(), pendingKeyBaseline_.end(), tag.streamId) ==
+            pendingKeyBaseline_.end()) {
+            added.push_back(tag);
+        }
+    }
+    if (added.empty()) {
+        return;
+    }
+    auto it = std::find_if(keyStreams_.begin(), keyStreams_.end(),
+                           [&](const KeyStreamInfo& k) { return k.vk == pendingKey_; });
+    if (it == keyStreams_.end()) {
+        keyStreams_.push_back(KeyStreamInfo{pendingKey_, KeyStreamInfo::State::Unknown, {}, {}});
+        it = keyStreams_.end() - 1;
+    }
+    pendingKeyLearned_ = true;
+    for (const auto& tag : added) {
+        pendingKeyBaseline_.push_back(tag.streamId);
+        const auto known = std::find_if(it->streams.begin(), it->streams.end(),
+                                        [&](const LocalSpeakerStreamTag& s) { return sameChannel(s, tag); });
+        if (known != it->streams.end()) {
+            const auto idx = static_cast<std::size_t>(known - it->streams.begin());
+            *known = tag; // latest stream id and color
+            it->lastUse[idx] = keyPressCounter_;
+            continue;
+        }
+        if (it->streams.size() >= KeyStreamInfo::kMaxStreamsPerKey) {
+            // Too many different channels on one key (a radio scanning frequencies): drop the
+            // one opened longest ago.
+            const auto oldest = std::min_element(it->lastUse.begin(), it->lastUse.end());
+            const auto idx = static_cast<std::ptrdiff_t>(oldest - it->lastUse.begin());
+            it->streams.erase(it->streams.begin() + idx);
+            it->lastUse.erase(oldest);
+        }
+        it->streams.push_back(tag);
+        it->lastUse.push_back(keyPressCounter_);
+    }
+    it->state = KeyStreamInfo::State::Streams;
+}
+
+std::vector<KeyStreamInfo> VoiceClient::keyStreamsSnapshot() const {
+    std::lock_guard lock(keyStreamsMutex_);
+    if (pendingKey_ != 0u && !pendingKeyLearned_ &&
+        (std::chrono::steady_clock::now() - pendingKeyTime_) > kKeyLearnWindow) {
+        // The press opened nothing (unless the server had us muted, which opens nothing either).
+        if (!pendingKeyMuted_) {
+            auto it = std::find_if(keyStreams_.begin(), keyStreams_.end(),
+                                   [&](const KeyStreamInfo& k) { return k.vk == pendingKey_; });
+            if (it == keyStreams_.end()) {
+                keyStreams_.push_back(KeyStreamInfo{pendingKey_, KeyStreamInfo::State::NoStream, {}, {}});
+            } else if (it->state == KeyStreamInfo::State::Unknown) {
+                it->state = KeyStreamInfo::State::NoStream;
+            }
+        }
+        pendingKey_ = 0u;
+    }
+    return keyStreams_;
 }
 
 std::shared_ptr<const std::vector<LocalSpeakerStreamTag>> VoiceClient::localSpeakerStreamsSnapshot() const {
