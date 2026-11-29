@@ -230,6 +230,7 @@ void CaptureEngine::latchPressedKeysForMute() noexcept {
                 binding.toggleLatched = false;
                 binding.rawDownLast = false;
                 binding.muteLatched = true;
+                binding.latchSawMute = serverMuted_.load(std::memory_order_acquire);
                 latchedKeys.push_back(binding.vk);
             }
         }
@@ -819,6 +820,12 @@ void CaptureEngine::onVadFrame(void* ctx, float speechProbability, float inputRm
     if (!self || !self->vadModeActive_) {
         return;
     }
+    if (self->vadPausedByKey_ || std::chrono::steady_clock::now() < self->vadResumeAt_) {
+        // Talking on another key (or just let go of it): that speech is not for the voice key.
+        self->vadGate_.reset();
+        self->vadSpeechOpen_ = false;
+        return;
+    }
     // RNNoise sees the microphone before "Microphone gain"; judge the level others would hear.
     self->vadSpeechOpen_ = self->vadGate_.onFrame(speechProbability, inputRmsDb + self->vadGainDb_);
 }
@@ -830,6 +837,8 @@ void CaptureEngine::setVoiceActivationMode(bool active) noexcept {
     vadModeActive_ = active;
     vadGate_.reset();
     vadSpeechOpen_ = false;
+    vadPausedByKey_ = false;
+    vadResumeAt_ = {};
     vadPreRollPos_ = 0;
     vadPreRollCount_ = 0;
     vadOpenUi_.store(false, std::memory_order_release);
@@ -1156,30 +1165,57 @@ void CaptureEngine::evaluateActivationKeys(
         keyCb = onKeyState_;
         const bool micAvailable = cfg.microEnable && hasDeviceNow;
         const bool isToggleMode = allowToggleMode && (cfg.talkMode == TalkMode::Toggle);
-        // "Voice detection" holds one activation key down while speech is detected: the chosen key
-        // when the server registered it, else the first registered key. Physical keys keep working.
+        // "Voice detection" holds the key the player chose for this server while speech is detected,
+        // and nothing when no key is chosen or the server did not register it (no automatic pick:
+        // each key opens a different channel). Physical keys keep working.
         const bool isVoiceMode = allowVoiceDetection && (cfg.talkMode == TalkMode::VoiceActivation);
         std::uint8_t voiceKey = 0;
-        if (isVoiceMode) {
+        if (isVoiceMode && cfg.voiceActivationKey != 0u &&
+            static_cast<std::uint32_t>(cfg.voiceActivationKey) != cfg.menuHotkey) {
             for (const auto& b : activationKeys_) {
-                if (static_cast<std::uint32_t>(b.vk) == cfg.menuHotkey) {
-                    continue;
-                }
                 if (b.vk == cfg.voiceActivationKey) {
                     voiceKey = b.vk;
                     break;
                 }
-                if (voiceKey == 0u) {
-                    voiceKey = b.vk;
-                }
             }
         }
         vadKeyInUse_.store(voiceKey, std::memory_order_release);
-        const bool voiceSpeaking = isVoiceMode && vadSpeechOpen_;
+
+        // A voice key held by hand wins over voice detection, the voice key itself included: the
+        // player took control, so the key follows the hand (released the moment it is let go) and
+        // speech meanwhile never counts. Scripts that serve one key at a time (ignoring a second
+        // press) would otherwise stop the voice when that other key is released while the voice
+        // key still looks held.
+        physDownScratch_.resize(activationKeys_.size());
+        bool otherKeyHeld = false;
+        for (std::size_t i = 0; i < activationKeys_.size(); ++i) {
+            const std::uint8_t vk = activationKeys_[i].vk;
+            const bool down = isKeyPhysicallyDown ? isKeyPhysicallyDown(vk, keyProbeCtx) : false;
+            physDownScratch_[i] = down ? 1u : 0u;
+            if (down && static_cast<std::uint32_t>(vk) != cfg.menuHotkey) {
+                otherKeyHeld = true;
+            }
+        }
+        const bool menuOnlyBlock = inputBlocked && inputBlockReason != nullptr &&
+                                   std::strcmp(inputBlockReason, kBlockReasonSettingsMenu) == 0;
+        const bool voiceInputBlocked = inputBlocked && !menuOnlyBlock;
+        const bool voicePausedByKey = isVoiceMode && otherKeyHeld;
+        if (voicePausedByKey) {
+            // Speech on the other key never counts: after it is let go, only new speech (after a
+            // short delay, so the last word of that sentence is skipped) presses the voice key.
+            vadPausedByKey_ = true;
+            vadGate_.reset();
+            vadSpeechOpen_ = false;
+        } else if (vadPausedByKey_) {
+            vadPausedByKey_ = false;
+            vadResumeAt_ = now + kVadResumeDelay;
+        }
+        const bool voiceSpeaking = isVoiceMode && vadSpeechOpen_ && !voicePausedByKey;
         const bool serverMutedNow = serverMuted_.load(std::memory_order_acquire);
 
-        for (auto& binding : activationKeys_) {
-            const bool physDown = isKeyPhysicallyDown ? isKeyPhysicallyDown(binding.vk, keyProbeCtx) : false;
+        for (std::size_t keyIndex = 0; keyIndex < activationKeys_.size(); ++keyIndex) {
+            auto& binding = activationKeys_[keyIndex];
+            const bool physDown = physDownScratch_[keyIndex] != 0u;
             if (static_cast<std::uint32_t>(binding.vk) == cfg.menuHotkey) {
                 anyConflictNow = true;
                 conflictVkNow  = binding.vk;
@@ -1213,16 +1249,24 @@ void CaptureEngine::evaluateActivationKeys(
                 binding.rawDownLast   = false;
                 binding.physDownLast  = physDown;
                 binding.voiceDownLast = voiceDown;
-                // Voice detection releases the latch when the speech ends, like lifting the key.
-                if (!physDown && !voiceHeld) {
+                if (serverMutedNow) {
+                    binding.latchSawMute = true;
+                }
+                // A physical key keeps the latch until it is lifted. Voice detection lifts it when the
+                // speech ends or, while the player keeps talking, as soon as that mute is over, so
+                // speech right after an unmute transmits again at once.
+                const bool muteOver = binding.latchSawMute && !serverMutedNow;
+                if (!physDown && (!voiceHeld || muteOver)) {
                     binding.muteLatched = false;
+                    binding.latchSawMute = false;
                     latchClearedKeys.push_back(binding.vk);
                     transitions.push_back({binding.vk, false, "mute_latch_release"});
                 }
                 continue;
             }
 
-            const bool rawDown = !inputBlocked && micAvailable && (physDown || voiceDown);
+            const bool rawDown = micAvailable && ((!inputBlocked && physDown) || (!voiceInputBlocked && voiceDown));
+            const bool voiceChange = voiceDown != binding.voiceDownLast && physDown == binding.physDownLast;
             const bool wasToggleLatched = binding.toggleLatched;
             bool down = false;
             if (isToggleMode) {
@@ -1246,14 +1290,15 @@ void CaptureEngine::evaluateActivationKeys(
                     reason = "micro_disabled";
                 } else if (!hasDeviceNow) {
                     reason = "no_mic_device";
-                } else if (inputBlocked) {
+                } else if (inputBlocked && !(menuOnlyBlock && voiceChange)) {
                     reason = (inputBlockReason && inputBlockReason[0] != '\0')
                         ? inputBlockReason
                         : "input_blocked";
                 } else if (wasToggleLatched && !allowToggleMode && !down) {
                     reason = "toggle_disallowed_by_server";
-                } else if (voiceDown != binding.voiceDownLast && physDown == binding.physDownLast) {
-                    reason = "voice_detection";
+                } else if (voiceChange) {
+                    reason = (!voiceDown && voicePausedByKey) ? "voice_detection_paused_by_held_key"
+                                                              : "voice_detection";
                 } else if (physDown == binding.physDownLast) {
                     reason = "unblocked_or_mic_restored";
                 }
@@ -1283,6 +1328,10 @@ void CaptureEngine::evaluateActivationKeys(
             static_cast<unsigned>(vk));
     }
 
+    // Releases first: a script that serves one key at a time must see the old key go before the
+    // new one arrives (voice key let go as another key is pressed, or the reverse).
+    std::stable_partition(transitions.begin(), transitions.end(),
+                          [](const PendingTransitionLog& t) { return !t.pressed; });
     if (keyCb) {
         for (const auto& t : transitions) {
             recordKeyTransitionLog(t.vk, t.pressed, t.reason, now);

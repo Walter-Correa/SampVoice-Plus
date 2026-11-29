@@ -83,7 +83,8 @@ enum {
     SVP_TALK_MODE_PUSH_TO_TALK = 0,
     SVP_TALK_MODE_TOGGLE       = 1,
     SVP_TALK_MODE_VOICE        = 2  /* Since 1.6.0: voice detection holds a registered key while the player
-                                       speaks (RNNoise speech detection, 600 ms hold after the last word) */
+                                       speaks (RNNoise speech detection, released 3 s after the last word;
+                                       600 ms before 1.7.0) */
 };
 
 enum {
@@ -238,7 +239,8 @@ typedef struct svp_config_t {
     int32_t  voice_activation_sensitivity; /* 0..100 (default 50): SVP_TALK_MODE_VOICE sensitivity; higher opens on
                                       quieter speech, lower ignores more background noise (Since 1.6.0) */
     uint8_t  voice_activation_key; /* Virtual-Key that SVP_TALK_MODE_VOICE holds when the server registered it;
-                                      0 (default) = the first registered key (Since 1.6.0) */
+                                      0 (default) = none chosen: voice detection waits. Keep one choice
+                                      per server (Since 1.6.0; 1.6.0 held the first registered key on 0) */
 } svp_config_t;
 
 typedef struct svp_player_entry_t {

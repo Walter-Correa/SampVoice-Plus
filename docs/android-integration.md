@@ -400,7 +400,7 @@ if (svp_get_recent_speakers(g_svp, recent, 10, &recent_count, &recent_gen) == SV
 
 ### Step 10d: Voice Detection Talk Mode (`1.6.0+`)
 
-With `cfg.talk_mode = SVP_TALK_MODE_VOICE`, the SDK listens to the microphone and holds one of the server's keys while the player speaks (RNNoise speech detection, about `150 ms` of audio from before the detection sent too, released `600 ms` after the last word). The server sees a normal key press. It only runs where the server allows it for this player; otherwise the SDK uses push-to-talk and keeps your setting.
+With `cfg.talk_mode = SVP_TALK_MODE_VOICE`, the SDK listens to the microphone and holds the key the player chose for this server while they speak (RNNoise speech detection, about `150 ms` of audio from before the detection sent too, released `3 s` after the last word, `600 ms` before `1.7.0`). The server sees a normal key press. It only runs where the server allows it for this player; otherwise the SDK uses push-to-talk and keeps your setting.
 
 ```c
 svp_status_t st = {0};
@@ -408,12 +408,14 @@ st.struct_size = sizeof(svp_status_t);
 svp_get_status(g_svp, &st);
 /* st.voice_detection_allowed -> enable the "Voice detection" talk mode option (gray it out when 0)
    st.voice_detected          -> show "Voice detected: transmitting" while 1
-   st.voice_activation_key    -> the key it holds right now (0 = none, e.g. no key registered yet);
-                                 highlight that key's button (svp_get_key_states also reports it active) */
+   st.voice_activation_key    -> the key it holds right now (0 = none: no key chosen, or the chosen key is
+                                 not registered on this server); highlight that key's button
+                                 (svp_get_key_states also reports it active) */
 ```
 
-* Settings (Step 11): `voice_activation_sensitivity` (`0`–`100`, default `50`: raise it if words get cut, lower it if noise opens the microphone) and `voice_activation_key` (`0` = the first key the server registered, or a key from `svp_get_keys`).
-* Touch buttons keep working as push-to-talk while voice detection is on.
+* Settings (Step 11): `voice_activation_sensitivity` (`0`–`100`, default `50`: raise it if words get cut, lower it if noise opens the microphone) and `voice_activation_key`, a key from `svp_get_keys`.
+* **The player must choose the key (`1.7.0+`):** with `voice_activation_key = 0` voice detection waits and sends nothing (`1.6.0` held the first registered key), because each server key usually opens a different channel. Keep the choice per server (`server_endpoint` from `svp_get_status`) and send it with `svp_set_config` on every connection, as the PC client does. Show *"Choose a key"* while it is `0`, and *"This key is not available on this server"* when the saved key is missing from `svp_get_keys`.
+* Touch buttons keep working as push-to-talk while voice detection is on, and since `1.7.0` a held button takes over: the voice key follows the touch (released the moment the button is let go) and speech meanwhile, plus the next `500 ms`, never opens the voice key. Releases are sent before presses.
 * Recommend headphones: the phone's speaker can reopen the microphone. It costs the same RNNoise analysis as `micro_noise_suppress` (shared when that option is on).
 * Pause it with `svp_set_input_blocked(1)` while chat or a dialog is open, as for the other modes.
 
@@ -441,7 +443,7 @@ cfg.realistic_3d         = 0; /* 1.6.0+ (V2): headphone 3D (muffles voices behin
 cfg.mic_beep             = 0; /* 1.6.0+ (V2): local beep when transmission starts / stops */
 cfg.listener_noise_suppress = 0; /* 1.6.0+ (V2): RNNoise on incoming voices with background noise */
 cfg.voice_activation_sensitivity = 50; /* 1.6.0+ (V2): SVP_TALK_MODE_VOICE sensitivity, 0..100 */
-cfg.voice_activation_key = 0;     /* 1.6.0+ (V2): key held by voice detection, 0 = first registered key */
+cfg.voice_activation_key = 0;     /* 1.6.0+ (V2): key held by voice detection on this server, 0 = none chosen (waits) */
 svp_set_config(g_svp, &cfg);
 ```
 
@@ -615,7 +617,7 @@ Run with a Windows PC running **`sampvoice.asi`** (`Plus 1.5.0+`, since earlier 
 | 19 | **Radio Clicks** | Join a demo radio channel (clicks on by default): each transmission from the PC starts with a short chirp and ends with a squelch tail on the phone. |
 | 20 | **Recent Speakers** | Talk from the PC, then disconnect it: the launcher's *Recent* list (Step 10c) shows the PC player with `speaking = 1` while talking, then the seconds since, then `connected = 0`; blocking from that row silences the player after reconnecting. |
 | 21 | **Loud Voice Protection, 3D & Beep** | A PC player shouting into a maxed microphone sounds near normal loud speech with `loud_guard = 1` and at full level with `0`; with `realistic_3d = 1` a PC speaker behind the camera sounds muffled; with `mic_beep = 1` each talk press beeps locally. |
-| 22 | **Voice Detection** | With `talk_mode = SVP_TALK_MODE_VOICE`, `voice_detection_allowed` stays `0` until `/voice` → `Talk modes` allows it (then `1`); speaking then lights the key button (`voice_detected = 1`, `voice_activation_key` set) and the PC hears the first word; silence releases it after about `600 ms`. Cycling the demo back to push-only turns `voice_detection_allowed` to `0` and speech no longer transmits. |
+| 22 | **Voice Detection** | With `talk_mode = SVP_TALK_MODE_VOICE`, `voice_detection_allowed` stays `0` until `/voice` → `Talk modes` allows it (then `1`); with `voice_activation_key = 0` speaking sends nothing, and after choosing a key from `svp_get_keys` speaking lights the key button (`voice_detected = 1`, `voice_activation_key` set) and the PC hears the first word; a 2-second pause keeps it held, and silence releases it after about `3 s`. Cycling the demo back to push-only turns `voice_detection_allowed` to `0` and speech no longer transmits. |
 
 ---
 

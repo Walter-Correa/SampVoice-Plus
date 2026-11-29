@@ -67,7 +67,8 @@ struct CoreConfig {
     bool        microBeep{false};             // local beep when transmission starts / stops
     TalkMode    talkMode{TalkMode::PushToTalk};
     // TalkMode::VoiceActivation: 0 .. 100 (higher reacts to quieter speech), and the activation
-    // key that speech holds down (0 = first key the server registered)
+    // key that speech holds down on this server (0 = none chosen: voice detection waits; it is
+    // never picked automatically, since each server key opens a different channel)
     int          voiceActivationSensitivity{kDefaultVoiceActivationSensitivity};
     std::uint8_t voiceActivationKey{0};
 

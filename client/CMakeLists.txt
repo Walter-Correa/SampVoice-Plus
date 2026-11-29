@@ -177,7 +177,9 @@ add_library(sampvoice SHARED
     src/diag/ModDiagnostics.cpp
     src/diag/ModDiagnostics.hpp
     src/platform/Win32Platform.cpp
+    src/platform/UpdateChecker.cpp
     src/platform/Win32Platform.hpp
+    src/platform/UpdateChecker.hpp
     src/samp/RakClientInterfaceStubs.cpp
     src/samp/SampBridge.cpp
     src/samp/SampBridge.hpp
@@ -219,6 +221,8 @@ target_link_libraries(sampvoice
         bcrypt
         version
         psapi
+        winhttp
+        ole32
 )
 
 set_target_properties(sampvoice PROPERTIES

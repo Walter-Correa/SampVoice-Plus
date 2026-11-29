@@ -139,7 +139,9 @@ private:
 class VoiceActivityGate {
 public:
     static constexpr int kOpenFrames     = 2;  // consecutive speech frames (20 ms) to open
-    static constexpr int kHangoverFrames = 60; // 600 ms without speech before closing
+    // 3 s without speech before closing, so a pause to think or breathe does not release the key
+    // (600 ms until 1.7.0 cut players off mid-sentence).
+    static constexpr int kHangoverFrames = 300;
 
     /// 0 .. 100 (higher = reacts to quieter and less certain speech).
     void setSensitivity(int sensitivity) noexcept;

@@ -3727,8 +3727,9 @@ bool ServerCore::SvStreamSetIcon(uint32_t streamId, const std::string& iconName)
         }
     }
 
-    stream->SetIcon(resolved, adapter_, playerStore_.PlusFlags());
-    deferredDeleteSink_.MarkPendingDeletesOutdated(streamId);
+    if (stream->SetIcon(resolved, adapter_, playerStore_.PlusFlags())) {
+        deferredDeleteSink_.MarkPendingDeletesOutdated(streamId);
+    }
     return true;
 }
 

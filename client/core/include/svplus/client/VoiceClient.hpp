@@ -54,7 +54,7 @@ enum class VoiceDiagnosticState : std::uint8_t {
     Idle = 0,               // Not connected to SA-MP server
     Connecting,             // SA-MP connected; voice handshake in progress
     NoVoiceServer,          // Server did not respond to voice handshake (no plugin?)
-    UdpBlocked,             // UDP keep-alive timed out (UDP port firewalled/NAT?)
+    UdpBlocked,             // UDP never answered in this session (UDP port firewalled/NAT?)
     ConnectedMicDisabled,   // Voice connected, microphone disabled in settings
     ConnectedNoMic,         // Voice connected, no microphone enabled/available
     ConnectedMuted,         // Voice connected, muted by server

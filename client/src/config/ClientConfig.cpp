@@ -300,6 +300,20 @@ bool ClientConfig::refreshServerNameForEndpoint(
             changed = true;
         }
     }
+    for (auto& entry : voiceActivationKeys) {
+        if (equalsIgnoreCase(entry.serverEndpoint, originEndpoint) &&
+            entry.serverName != cleanServer) {
+            entry.serverName = cleanServer;
+            changed = true;
+        }
+    }
+    for (auto& entry : voiceKeyChannels) {
+        if (equalsIgnoreCase(entry.serverEndpoint, originEndpoint) &&
+            entry.serverName != cleanServer) {
+            entry.serverName = cleanServer;
+            changed = true;
+        }
+    }
     return changed;
 }
 
@@ -395,6 +409,10 @@ bool ClientConfig::loadFromFile(const std::filesystem::path& path) {
     playerVolumeEntries.clear();
     invalidPlayerVolumeLines.clear();
     ++volumeGeneration;
+    voiceActivationKeys.clear();
+    invalidVoiceKeyLines.clear();
+    voiceKeyChannels.clear();
+    invalidVoiceKeyChannelLines.clear();
 
     bool sawMicroGain      = false;
     bool sawMicroVolume    = false;
@@ -565,6 +583,80 @@ bool ClientConfig::loadFromFile(const std::filesystem::path& path) {
             continue;
         }
 
+        if (section == "voice_key_channels") {
+            std::vector<std::string> fields;
+            std::size_t pos = 0;
+            while (fields.size() < 5) {
+                const std::size_t bar = trimmed.find('|', pos);
+                if (bar == std::string::npos) {
+                    break;
+                }
+                fields.push_back(trim(std::string_view(trimmed).substr(pos, bar - pos)));
+                pos = bar + 1;
+            }
+            fields.push_back(trim(std::string_view(trimmed).substr(pos))); // channel name: the rest
+            const bool shapeOk = fields.size() == 6;
+            const std::string cleanServer = shapeOk ? sanitizePipeField(fields[0]) : std::string{};
+            const std::string cleanEp     = shapeOk ? sanitizePipeField(fields[1]) : std::string{};
+            const std::uint32_t parsedVk  = shapeOk ? parseUInt32(fields[2], 0u) : 0u;
+            const std::string kindText    = shapeOk ? fields[3] : std::string{};
+            const bool kindOk = equalsIgnoreCase(kindText, "local") || equalsIgnoreCase(kindText, "global") ||
+                                equalsIgnoreCase(kindText, "none");
+            if (!shapeOk || !isValidEndpointField(cleanEp) || parsedVk == 0u || parsedVk > 0xFEu || !kindOk) {
+                SVPLUS_LOG_WRN_CAT(
+                    "config",
+                    "Keeping invalid [voice_key_channels] line %zu (expected <server name> | <IP>:<port> | <key> | <local|global|none> | <color> | <channel>): '%s'",
+                    lineNo, trimmed.c_str());
+                invalidVoiceKeyChannelLines.push_back(trimmed);
+                continue;
+            }
+            const auto vk = static_cast<std::uint8_t>(parsedVk);
+            auto entry = std::find_if(voiceKeyChannels.begin(), voiceKeyChannels.end(), [&](const VoiceKeyChannels& e) {
+                return e.vk == vk && equalsIgnoreCase(e.serverEndpoint, cleanEp);
+            });
+            if (entry == voiceKeyChannels.end()) {
+                voiceKeyChannels.push_back(VoiceKeyChannels{cleanServer, cleanEp, vk, false, {}});
+                entry = voiceKeyChannels.end() - 1;
+            }
+            if (equalsIgnoreCase(kindText, "none")) {
+                entry->noStream = entry->channels.empty();
+            } else if (entry->channels.size() < 8u) {
+                entry->noStream = false;
+                const std::string savedName = sanitizePipeField(fields[5]);
+                entry->channels.push_back(VoiceKeyChannel{
+                    savedName == "-" ? std::string{} : savedName, parseUInt32(fields[4], 0u),
+                    static_cast<std::uint8_t>(equalsIgnoreCase(kindText, "local") ? 1u : 0u)});
+            }
+            continue;
+        }
+
+        if (section == "voice_activation_key") {
+            std::vector<std::string> fields;
+            std::size_t pos = 0;
+            while (true) {
+                const std::size_t bar = trimmed.find('|', pos);
+                if (bar == std::string::npos) {
+                    fields.push_back(trim(std::string_view(trimmed).substr(pos)));
+                    break;
+                }
+                fields.push_back(trim(std::string_view(trimmed).substr(pos, bar - pos)));
+                pos = bar + 1;
+            }
+            const std::string cleanServer = fields.size() == 3 ? sanitizePipeField(fields[0]) : std::string{};
+            const std::string cleanEp     = fields.size() == 3 ? sanitizePipeField(fields[1]) : std::string{};
+            const std::uint32_t parsedVk  = fields.size() == 3 ? parseUInt32(fields[2], 0u) : 0u;
+            if (fields.size() != 3 || !isValidEndpointField(cleanEp) || parsedVk == 0u || parsedVk > 0xFEu) {
+                SVPLUS_LOG_WRN_CAT(
+                    "config",
+                    "Keeping invalid [voice_activation_key] line %zu (expected <server name> | <IP>:<port> | <key 0x01-0xFE>): '%s'",
+                    lineNo, trimmed.c_str());
+                invalidVoiceKeyLines.push_back(trimmed);
+                continue;
+            }
+            (void)setVoiceActivationKey(cleanServer, cleanEp, static_cast<std::uint8_t>(parsedVk));
+            continue;
+        }
+
         const auto eq = trimmed.find('=');
         if (eq == std::string::npos) {
             continue;
@@ -579,6 +671,8 @@ bool ClientConfig::loadFromFile(const std::filesystem::path& path) {
             if (!val.empty()) {
                 language = val;
             }
+        } else if (key == "check_updates") {
+            checkUpdates = parseBool(val, checkUpdates);
         } else if (key == "menu_x") {
             menuX = parseFloat(val, menuX, -1.0f, 1.0f);
         } else if (key == "menu_y") {
@@ -671,8 +765,8 @@ bool ClientConfig::loadFromFile(const std::filesystem::path& path) {
         } else if (key == "voice_activation_sensitivity") {
             voiceActivationSensitivity = parseInt(val, voiceActivationSensitivity, 0, 100);
         } else if (key == "voice_activation_key") {
-            const auto avk = parseUInt32(val, 0u);
-            voiceActivationKey = (avk <= 0xFE) ? static_cast<std::uint8_t>(avk) : std::uint8_t{0};
+            // 1.6.0 kept one key for every server; since 1.7.0 it is chosen per server
+            // ([voice_activation_key]), so the old line is read and dropped.
         } else if (key == "disable_others_voice_effects") {
             disableOthersVoiceEffects = parseBool(val, disableOthersVoiceEffects);
         } else if (key == "talk_mode") {
@@ -721,12 +815,6 @@ bool ClientConfig::saveToFile(const std::filesystem::path& path) const {
     } else {
         std::snprintf(deafenHexKey, sizeof(deafenHexKey), "0x%02X", static_cast<unsigned>(deafenHotkey));
     }
-    char voiceHexKey[16];
-    if (voiceActivationKey == 0) {
-        std::snprintf(voiceHexKey, sizeof(voiceHexKey), "0");
-    } else {
-        std::snprintf(voiceHexKey, sizeof(voiceHexKey), "0x%02X", static_cast<unsigned>(voiceActivationKey));
-    }
 
     auto fmtTwoDec = [](float v, float minV, float maxV) {
         const float snapped = std::round(std::clamp(v, minV, maxV) * 100.0f) / 100.0f;
@@ -739,6 +827,7 @@ bool ClientConfig::saveToFile(const std::filesystem::path& path) const {
         << "[general]\n"
         << "menu_hotkey=" << hexKey << "\n"
         << "language=" << language << "\n"
+        << "check_updates=" << (checkUpdates ? 1 : 0) << "\n"
         << "menu_x=" << menuX << "\n"
         << "menu_y=" << menuY << "\n"
         << "menu_w=" << menuW << "\n"
@@ -779,7 +868,6 @@ bool ClientConfig::saveToFile(const std::filesystem::path& path) const {
         << "micro_beep=" << (microBeep ? 1 : 0) << "\n"
         << "talk_mode=" << talkModeName(talkMode) << "\n"
         << "voice_activation_sensitivity=" << std::clamp(voiceActivationSensitivity, 0, 100) << "\n"
-        << "voice_activation_key=" << voiceHexKey << "\n"
         << "disable_others_voice_effects=" << (disableOthersVoiceEffects ? 1 : 0) << "\n"
         << "\n[blacklist]\n"
         << "; <player> | <server name> | <IP>:<port> | <server or all>\n";
@@ -810,28 +898,156 @@ bool ClientConfig::saveToFile(const std::filesystem::path& path) const {
         out << rawInvalid << "\n";
     }
 
+    out << "\n[voice_activation_key]\n"
+        << "; <server name> | <IP>:<port> | <key>\n";
+    for (const auto& entry : voiceActivationKeys) {
+        char vkHex[8];
+        std::snprintf(vkHex, sizeof(vkHex), "0x%02X", static_cast<unsigned>(entry.vk));
+        out << sanitizePipeField(entry.serverName) << " | "
+            << sanitizePipeField(entry.serverEndpoint) << " | "
+            << vkHex << "\n";
+    }
+    for (const auto& rawInvalid : invalidVoiceKeyLines) {
+        out << rawInvalid << "\n";
+    }
+
+    out << "\n[voice_key_channels]\n"
+        << "; <server name> | <IP>:<port> | <key> | <local|global|none> | <color> | <channel>\n";
+    for (const auto& entry : voiceKeyChannels) {
+        char vkHex[8];
+        std::snprintf(vkHex, sizeof(vkHex), "0x%02X", static_cast<unsigned>(entry.vk));
+        const std::string prefix = sanitizePipeField(entry.serverName) + " | " +
+                                   sanitizePipeField(entry.serverEndpoint) + " | " + vkHex + " | ";
+        if (entry.noStream || entry.channels.empty()) {
+            out << prefix << "none | 0 | -\n";
+            continue;
+        }
+        for (const auto& ch : entry.channels) {
+            char colorHex[16];
+            std::snprintf(colorHex, sizeof(colorHex), "0x%08X", static_cast<unsigned>(ch.color));
+            out << prefix << (ch.kind != 0u ? "local" : "global") << " | " << colorHex << " | "
+                << (ch.name.empty() ? std::string("-") : sanitizePipeField(ch.name)) << "\n";
+        }
+    }
+    for (const auto& rawInvalid : invalidVoiceKeyChannelLines) {
+        out << rawInvalid << "\n";
+    }
+
     return out.good();
+}
+
+std::vector<VoiceKeyChannels> ClientConfig::voiceKeyChannelsFor(std::string_view serverEndpoint) const {
+    std::vector<VoiceKeyChannels> out;
+    if (serverEndpoint.empty()) {
+        return out;
+    }
+    for (const auto& entry : voiceKeyChannels) {
+        if (equalsIgnoreCase(entry.serverEndpoint, serverEndpoint)) {
+            out.push_back(entry);
+        }
+    }
+    return out;
+}
+
+bool ClientConfig::setVoiceKeyChannels(std::string_view serverName, std::string_view serverEndpoint, std::uint8_t vk,
+                                       bool noStream, const std::vector<VoiceKeyChannel>& channels) {
+    if (serverEndpoint.empty() || vk == 0u) {
+        return false;
+    }
+    std::vector<VoiceKeyChannel> clean;
+    for (const auto& ch : channels) {
+        if (clean.size() >= 8u) {
+            break;
+        }
+        clean.push_back(VoiceKeyChannel{sanitizePipeField(ch.name), ch.color, ch.kind});
+    }
+    const bool none = noStream || clean.empty();
+    if (none) {
+        clean.clear();
+    }
+    const std::string cleanServer = sanitizePipeField(serverName);
+    auto it = std::find_if(voiceKeyChannels.begin(), voiceKeyChannels.end(), [&](const VoiceKeyChannels& e) {
+        return e.vk == vk && equalsIgnoreCase(e.serverEndpoint, serverEndpoint);
+    });
+    if (it != voiceKeyChannels.end()) {
+        const bool nameChanged = !cleanServer.empty() && it->serverName != cleanServer;
+        if (it->noStream == none && it->channels == clean && !nameChanged) {
+            return false;
+        }
+        it->noStream = none;
+        it->channels = std::move(clean);
+        if (nameChanged) {
+            it->serverName = cleanServer;
+        }
+        return true;
+    }
+    voiceKeyChannels.push_back(VoiceKeyChannels{cleanServer, sanitizePipeField(serverEndpoint), vk, none, std::move(clean)});
+    return true;
+}
+
+std::uint8_t ClientConfig::voiceActivationKeyFor(std::string_view serverEndpoint) const noexcept {
+    if (serverEndpoint.empty()) {
+        return 0;
+    }
+    for (const auto& entry : voiceActivationKeys) {
+        if (equalsIgnoreCase(entry.serverEndpoint, serverEndpoint)) {
+            return entry.vk;
+        }
+    }
+    return 0;
+}
+
+bool ClientConfig::setVoiceActivationKey(std::string_view serverName, std::string_view serverEndpoint, std::uint8_t vk) {
+    if (serverEndpoint.empty()) {
+        return false;
+    }
+    auto it = std::find_if(voiceActivationKeys.begin(), voiceActivationKeys.end(),
+                           [&](const VoiceKeyEntry& e) { return equalsIgnoreCase(e.serverEndpoint, serverEndpoint); });
+    if (vk == 0u) {
+        if (it == voiceActivationKeys.end()) {
+            return false;
+        }
+        voiceActivationKeys.erase(it);
+        return true;
+    }
+    const std::string cleanServer = sanitizePipeField(serverName);
+    if (it != voiceActivationKeys.end()) {
+        const bool nameChanged = !cleanServer.empty() && it->serverName != cleanServer;
+        if (it->vk == vk && !nameChanged) {
+            return false;
+        }
+        it->vk = vk;
+        if (nameChanged) {
+            it->serverName = cleanServer;
+        }
+        return true;
+    }
+    voiceActivationKeys.push_back(VoiceKeyEntry{cleanServer, sanitizePipeField(serverEndpoint), vk});
+    return true;
 }
 
 void ClientConfig::logLoadedSummary(const std::filesystem::path& path) const {
     SVPLUS_LOG_INF_CAT(
         "config",
-        "Loaded config '%s': lang=%s, hotkey=0x%02X, sound=%s(%d%% local=%d%% global=%d%% bal=%d filt=%d ns=%d loudGuard=%d 3d=%d deafenKey=0x%02X), "
-        "mic=%s(%d%% ns=%d beep=%d mode=%s vad=%d key=0x%02X dev='%s'), othersFx=%s, blacklist=%zu entry(ies), player_volume=%zu entry(ies), hud(list=%d hdr=%d bg=%d@%d%% max=%d scale=%.2f | "
+        "Loaded config '%s': lang=%s, hotkey=0x%02X, updates=%d, sound=%s(%d%% local=%d%% global=%d%% bal=%d filt=%d ns=%d loudGuard=%d 3d=%d deafenKey=0x%02X), "
+        "mic=%s(%d%% ns=%d beep=%d mode=%s vad=%d dev='%s'), othersFx=%s, blacklist=%zu entry(ies), player_volume=%zu entry(ies), voice_activation_key=%zu server(s), voice_key_channels=%zu key(s), hud(list=%d hdr=%d bg=%d@%d%% max=%d scale=%.2f | "
         "mic=%d scale=%.2f | overhead=%d@%d%% height=%dpx iconScale=%.2f)",
         path.filename().string().c_str(),
         language.c_str(),
         static_cast<unsigned>(menuHotkey),
+        checkUpdates ? 1 : 0,
         soundEnable ? "on" : "off", soundVolume, localVolume, globalVolume,
         soundBalancer ? 1 : 0, soundFilter ? 1 : 0, soundNoiseSuppress ? 1 : 0, soundLoudGuard ? 1 : 0,
         soundRealistic3d ? 1 : 0,
         static_cast<unsigned>(deafenHotkey),
         microEnable ? "on" : "off", microGain, microNoiseSuppress ? 1 : 0, microBeep ? 1 : 0,
-        talkModeName(talkMode), voiceActivationSensitivity, static_cast<unsigned>(voiceActivationKey),
+        talkModeName(talkMode), voiceActivationSensitivity,
         microDevice.empty() ? "<default>" : microDevice.c_str(),
         disableOthersVoiceEffects ? "off" : "on",
         blacklistEntries.size(),
         playerVolumeEntries.size(),
+        voiceActivationKeys.size(),
+        voiceKeyChannels.size(),
         showSpeakerList ? 1 : 0, speakerListHeader ? 1 : 0, speakerListBg ? 1 : 0,
         speakerListBgOpacity, speakerListMax, speakerListScale,
         showMicroIcon ? 1 : 0, microIconScale,
@@ -855,6 +1071,9 @@ void ClientConfig::logConfigDiff(const ClientConfig& previous) const {
     }
     if (previous.language != language) {
         SVPLUS_LOG_INF_CAT("config", "Changed language: %s -> %s", previous.language.c_str(), language.c_str());
+    }
+    if (previous.checkUpdates != checkUpdates) {
+        SVPLUS_LOG_INF_CAT("config", "Changed check_updates: %d -> %d", previous.checkUpdates ? 1 : 0, checkUpdates ? 1 : 0);
     }
     diffFloat("menu_x", previous.menuX, menuX);
     diffFloat("menu_y", previous.menuY, menuY);
@@ -906,10 +1125,35 @@ void ClientConfig::logConfigDiff(const ClientConfig& previous) const {
                            talkModeName(previous.talkMode), talkModeName(talkMode));
     }
     diffInt("voice_activation_sensitivity", previous.voiceActivationSensitivity, voiceActivationSensitivity);
-    if (previous.voiceActivationKey != voiceActivationKey) {
-        SVPLUS_LOG_INF_CAT("config", "Changed voice_activation_key: 0x%02X -> 0x%02X",
-                           static_cast<unsigned>(previous.voiceActivationKey),
-                           static_cast<unsigned>(voiceActivationKey));
+    for (const auto& entry : voiceActivationKeys) {
+        const std::uint8_t before = previous.voiceActivationKeyFor(entry.serverEndpoint);
+        if (before != entry.vk) {
+            SVPLUS_LOG_INF_CAT("config", "Changed voice_activation_key for %s: 0x%02X -> 0x%02X",
+                               entry.serverEndpoint.c_str(), static_cast<unsigned>(before),
+                               static_cast<unsigned>(entry.vk));
+        }
+    }
+    for (const auto& entry : voiceKeyChannels) {
+        const auto before = std::find_if(previous.voiceKeyChannels.begin(), previous.voiceKeyChannels.end(),
+                                         [&](const VoiceKeyChannels& e) {
+                                             return e.vk == entry.vk && equalsIgnoreCase(e.serverEndpoint, entry.serverEndpoint);
+                                         });
+        if (before == previous.voiceKeyChannels.end() || before->noStream != entry.noStream ||
+            before->channels != entry.channels) {
+            std::string names;
+            for (const auto& ch : entry.channels) {
+                names += (names.empty() ? "" : ", ") + ch.name;
+            }
+            SVPLUS_LOG_INF_CAT("config", "Remembered voice key 0x%02X on %s: %s",
+                               static_cast<unsigned>(entry.vk), entry.serverEndpoint.c_str(),
+                               entry.noStream ? "no voice channel" : names.c_str());
+        }
+    }
+    for (const auto& entry : previous.voiceActivationKeys) {
+        if (voiceActivationKeyFor(entry.serverEndpoint) == 0u) {
+            SVPLUS_LOG_INF_CAT("config", "Removed voice_activation_key for %s (was 0x%02X)",
+                               entry.serverEndpoint.c_str(), static_cast<unsigned>(entry.vk));
+        }
     }
     for (const auto& prev : previous.blacklistEntries) {
         const BlacklistEntry* cur = findOriginEntry(prev.playerName, prev.serverEndpoint);

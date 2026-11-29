@@ -167,7 +167,7 @@ enum class TextKey : std::uint16_t {
     TalkModeVoice,
     VoiceActivationSensitivity,
     VoiceActivationKeyLabel,
-    VoiceActivationKeyAutoFmt,
+    VoiceActivationKeyChoose,
     VoiceActivationNoKeys,
     VoiceActivationDetected,
     VoiceActivationWaiting,
@@ -189,6 +189,16 @@ enum class TextKey : std::uint16_t {
     StreamKindGlobal,
     StreamKindLocal,
     VoiceKeysVoiceTag,
+    VoiceActivationChooseKey,
+    VoiceActivationKeyMissing,
+    VoiceActivationKeysHint,
+    UpdateAvailableFmt,
+    UpdateDownload,
+    UpdateDownloadTip,
+    UpdateCopyLink,
+    UpdateCopyTip,
+    UpdateLinkCopied,
+    UpdateOpenFailed,
     Count
 };
 

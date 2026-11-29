@@ -5,6 +5,7 @@
 #include "svplus/client/PlaybackEngine.hpp"
 #include "config/ClientConfig.hpp"
 #include "diag/FreezeWatchdog.hpp"
+#include "platform/UpdateChecker.hpp"
 #include "diag/ModDiagnostics.hpp"
 #include "svplus/client/VoiceClient.hpp"
 #include "platform/Win32Platform.hpp"
@@ -265,6 +266,7 @@ struct RuntimeState {
 
     bool                                                     wasConnected{false};
     std::string                                              activeServerEndpoint{};
+    std::chrono::steady_clock::time_point                    lastKeyChannelSync{};
     std::string                                              activeServerHostname{};
     std::string                                              lastConfigSaveErrKey{};
 };
@@ -469,7 +471,8 @@ void audioThreadProc() {
             const bool blocked = !focused || (uiKind != 0u);
             const char* blockReason = !focused
                 ? "focus_lost"
-                : (uiKind == 2u ? "menu_open" : (uiKind == 1u ? "samp_input" : nullptr));
+                : (uiKind == 2u ? audio::CaptureEngine::kBlockReasonSettingsMenu
+                                : (uiKind == 1u ? "samp_input" : nullptr));
 
             capture.tick(*cfg, blocked, blockReason, voice.isAllowToggleMode(), voice.isAllowVoiceDetection());
             const bool nowMicAvailable = cfg->microEnable && capture.hasMicrophone();
@@ -557,6 +560,7 @@ void onRenderFrame(IDirect3DDevice9*, HWND gameWindow, const ui::UiTextures& tex
             net::VoiceClient::instance().setDesiredVoiceEffect(0u);
             ++rt.uiConfig.muteGeneration;
             ++rt.uiConfig.volumeGeneration;
+            rt.uiConfig.voiceActivationKey = rt.uiConfig.voiceActivationKeyFor(epKey);
             serverStateChanged = true;
             if (!epKey.empty() && !srvName.empty() &&
                 rt.uiConfig.refreshServerNameForEndpoint(epKey, srvName)) {
@@ -575,12 +579,36 @@ void onRenderFrame(IDirect3DDevice9*, HWND gameWindow, const ui::UiTextures& tex
         net::VoiceClient::instance().setDesiredVoiceEffect(0u);
         ++rt.uiConfig.muteGeneration;
         ++rt.uiConfig.volumeGeneration;
+        rt.uiConfig.voiceActivationKey = 0;
         serverStateChanged = true;
     }
     rt.wasConnected = connected;
 
+    // What each voice key opened in this session goes to the config (per server), so after a relog
+    // the F11 lists already show it. A key used in this session replaces what was remembered.
+    bool keyChannelsDirty = false;
+    if (connected && !rt.activeServerEndpoint.empty()) {
+        const auto syncNow = std::chrono::steady_clock::now();
+        if (syncNow - rt.lastKeyChannelSync >= std::chrono::milliseconds(500)) {
+            rt.lastKeyChannelSync = syncNow;
+            for (const auto& info : net::VoiceClient::instance().keyStreamsSnapshot()) {
+                if (info.state == net::KeyStreamInfo::State::Unknown) {
+                    continue;
+                }
+                std::vector<config::VoiceKeyChannel> channels;
+                for (const auto& tag : info.streams) {
+                    channels.push_back(config::VoiceKeyChannel{tag.name, tag.color, tag.kind});
+                }
+                if (rt.uiConfig.setVoiceKeyChannels(rt.activeServerHostname, rt.activeServerEndpoint, info.vk,
+                                                    info.state == net::KeyStreamInfo::State::NoStream, channels)) {
+                    keyChannelsDirty = true;
+                }
+            }
+        }
+    }
+
     const bool wasOpen = rt.prevMenuOpen;
-    bool dirty = refreshedServerNameDirty;
+    bool dirty = refreshedServerNameDirty || keyChannelsDirty;
     hud.render(rt.uiConfig, rt.localization, textures, menuOpen, dirty);
     menu.render(rt.uiConfig, rt.localization, textures, dirty);
 
@@ -742,6 +770,17 @@ DWORD WINAPI initThreadProc(LPVOID) {
     }
 
     diag::startBackgroundDiagnostics(gtaDir, sampDet, g_selfModule);
+
+    bool checkUpdates = true;
+    {
+        std::lock_guard lock(rt.uiMutex);
+        checkUpdates = rt.uiConfig.checkUpdates;
+    }
+    if (checkUpdates) {
+        platform::UpdateChecker::instance().start();
+    } else {
+        SVPLUS_LOG_INF_CAT("update", "Update check disabled (check_updates=0)");
+    }
 
     if (MH_Initialize() != MH_OK) {
         SVPLUS_LOG_ERR_CAT("core", "MinHook initialization failed");

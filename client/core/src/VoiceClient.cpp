@@ -854,16 +854,19 @@ void VoiceClient::tick(const CoreConfig& cfg, bool sampConnected) {
                 } else if ((now - udpDropStartTime_) >= std::chrono::seconds(30) &&
                            !midSessionUdpDropErrLogged_) {
                     midSessionUdpDropErrLogged_ = true;
-                    SVPLUS_LOG_ERR_CAT(
+                    // UDP already worked in this session, so a blocked port is unlikely: the server
+                    // is most likely off or restarting (SA-MP keeps "reconnecting" without telling
+                    // us), or the network dropped. A warning, so the log is not archived as an error.
+                    SVPLUS_LOG_WRN_CAT(
                         "net",
-                        "Voice UDP connection to %s lost and did not recover within 30s (UDP port blocked on server or firewall)",
+                        "Voice server %s stopped answering for 30s (server offline or restarting, or network down); retrying",
                         epLabel.c_str());
                 }
             } else {
                 udpDropStartTime_ = {};
                 if (midSessionUdpDropErrLogged_) {
                     midSessionUdpDropErrLogged_ = false;
-                    SVPLUS_LOG_INF_CAT("net", "Voice UDP connection to %s restored", epLabel.c_str());
+                    SVPLUS_LOG_INF_CAT("net", "Voice server %s answering again over UDP", epLabel.c_str());
                 }
             }
         }
@@ -932,7 +935,9 @@ void VoiceClient::tick(const CoreConfig& cfg, bool sampConnected) {
             diag = VoiceDiagnosticState::ConnectedOk;
         }
     } else if (key != 0) {
-        if (serverInfoTime_.time_since_epoch().count() != 0 &&
+        // After UDP worked once in this session, a loss means the server or the network went
+        // away, not a blocked port: show "Connecting" instead of the firewall hint.
+        if (!udpHealthyOnce_ && serverInfoTime_.time_since_epoch().count() != 0 &&
             (now - serverInfoTime_) >= std::chrono::milliseconds(3500)) {
             diag = VoiceDiagnosticState::UdpBlocked;
         } else {

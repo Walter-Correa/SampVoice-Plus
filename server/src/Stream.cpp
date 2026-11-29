@@ -1241,11 +1241,14 @@ bool Stream::UpdateColor(
     return true;
 }
 
-void Stream::SetIcon(
+bool Stream::SetIcon(
     protocol::StreamIconId iconId,
     IServerAdapter& adapter,
     const std::array<std::atomic<bool>, kMaxPlayers>& plusFlags
 ) {
+    if (iconId_ == iconId) {
+        return false;
+    }
     iconId_ = iconId;
     const auto packet = BuildIconPacket();
     const auto listeners = GetListenersSnapshot();
@@ -1256,6 +1259,7 @@ void Stream::SetIcon(
             adapter.SendControlPacket(pid, packet.Data(), packet.Size());
         }
     }
+    return true;
 }
 
 void Stream::SetRadioClicks(

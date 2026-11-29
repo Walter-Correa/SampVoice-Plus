@@ -277,7 +277,9 @@ public:
         float listenerDuckFactor = 1.0f
     ) const;
 
-    void SetIcon(
+    // Returns false (and sends nothing) when the stream already has this icon: scripts may set it
+    // on every key press without flooding listeners.
+    bool SetIcon(
         protocol::StreamIconId iconId,
         IServerAdapter& adapter,
         const std::array<std::atomic<bool>, kMaxPlayers>& plusFlags

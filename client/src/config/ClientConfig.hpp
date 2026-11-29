@@ -48,6 +48,29 @@ using BlacklistScope    = svplus::client::BlacklistScope;
 using BlacklistEntry    = svplus::client::BlacklistEntry;
 using PlayerVolumeEntry = svplus::client::PlayerVolumeEntry;
 
+/// Key that "Voice detection" holds on one server (each server has its own keys).
+struct VoiceKeyEntry {
+    std::string   serverName{};
+    std::string   serverEndpoint{};
+    std::uint8_t  vk{0};
+};
+
+/// Channels a voice key opened on one server, remembered across sessions (the server only tells
+/// which channels a key opens when it is used).
+struct VoiceKeyChannel {
+    std::string   name{};
+    std::uint32_t color{0};
+    std::uint8_t  kind{0}; // 0 = global, 1 = positional
+    bool operator==(const VoiceKeyChannel& other) const noexcept = default;
+};
+struct VoiceKeyChannels {
+    std::string                  serverName{};
+    std::string                  serverEndpoint{};
+    std::uint8_t                 vk{0};
+    bool                         noStream{false}; // used, opened no voice channel
+    std::vector<VoiceKeyChannel> channels{};
+};
+
 struct ClientConfig : public svplus::client::CoreConfig {
     // UI & Localization
     std::string   language{"en"};
@@ -56,6 +79,7 @@ struct ClientConfig : public svplus::client::CoreConfig {
     float         menuW{-1.0f}; // Normalized [0..1] screen fraction (used only when menuSizeManual == true)
     float         menuH{-1.0f};
     bool          menuSizeManual{false};
+    bool          checkUpdates{true}; // once per game session, ask GitHub whether a newer release exists
 
     bool          showSpeakerList{true};
     bool          speakerListHeader{true};
@@ -81,6 +105,23 @@ struct ClientConfig : public svplus::client::CoreConfig {
 
     std::vector<std::string> invalidBlacklistLines{};
     std::vector<std::string> invalidPlayerVolumeLines{};
+
+    // Voice detection key per server ([voice_activation_key]). CoreConfig::voiceActivationKey holds
+    // the connected server's entry (0 = none chosen: voice detection waits for a choice).
+    std::vector<VoiceKeyEntry> voiceActivationKeys{};
+    std::vector<std::string>   invalidVoiceKeyLines{};
+    [[nodiscard]] std::uint8_t voiceActivationKeyFor(std::string_view serverEndpoint) const noexcept;
+    /// Stores (vk != 0) or forgets (vk == 0) the key for a server. False when the endpoint is
+    /// empty or nothing changed.
+    bool setVoiceActivationKey(std::string_view serverName, std::string_view serverEndpoint, std::uint8_t vk);
+
+    // Remembered channels per server and key ([voice_key_channels], up to 8 channels per key).
+    std::vector<VoiceKeyChannels> voiceKeyChannels{};
+    std::vector<std::string>      invalidVoiceKeyChannelLines{};
+    [[nodiscard]] std::vector<VoiceKeyChannels> voiceKeyChannelsFor(std::string_view serverEndpoint) const;
+    /// Replaces what a key opens on a server. False when the endpoint is empty or nothing changed.
+    bool setVoiceKeyChannels(std::string_view serverName, std::string_view serverEndpoint, std::uint8_t vk,
+                             bool noStream, const std::vector<VoiceKeyChannel>& channels);
 
     bool setPlayerVolumePct(std::string_view name,
                             std::string_view serverName,

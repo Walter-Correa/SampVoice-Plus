@@ -139,6 +139,9 @@ private:
 
     void renderChromeHeader(const config::ClientConfig& cfg, Localization& loc, MenuLayout& layout) const;
     void renderChromeFooter(config::ClientConfig& cfg, Localization& loc, MenuLayout& layout, bool& dirty);
+    // "New version available" with Download (browser + minimize) and Copy link buttons.
+    [[nodiscard]] float updateNoticeWidth(Localization& loc) const;
+    void drawUpdateNotice(Localization& loc) const;
     void renderGeneralTab(config::ClientConfig& cfg,
                           Localization& loc,
                           const UiTextures& textures,
@@ -158,6 +161,8 @@ private:
     bool open_{false};
     bool applyingOpeningLayout_{false};
     bool forceApplyAutoSize_{false};
+    mutable bool   updateNoticeInHeader_{false}; // this frame: drawn on the header row (else in the footer)
+    mutable double linkCopiedUntil_{0.0};        // ImGui time until the copy button says "Link copied"
     bool safetyNetForceSize_{false};
     bool pendingCondRemeasure_{false};
     bool anyPopupOpenLastFrame_{false};

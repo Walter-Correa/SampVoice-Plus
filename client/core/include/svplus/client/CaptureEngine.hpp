@@ -35,6 +35,10 @@ public:
 
     static CaptureEngine& instance() noexcept;
 
+    // Block reason of the PC settings menu: it blocks keys (typing or rebinding there must not
+    // talk) but not voice detection, so the sensitivity can be tried with the menu open.
+    static constexpr const char* kBlockReasonSettingsMenu = "menu_open";
+
     void setPlatform(const IBassLibrary* bass, const IKeyInput* keyInput) noexcept {
         bass_          = bass;
         cachedBassApi_ = bass ? &bass->api() : nullptr;
@@ -144,6 +148,7 @@ private:
     // after the virtual key press so the server script can attach the speaker before audio arrives.
     static constexpr std::size_t kVadPreRollSamples = (protocol::kFrequency / 1000u) * 150u;
     static constexpr auto        kVadSendHold       = std::chrono::milliseconds(150);
+    static constexpr auto        kVadResumeDelay    = std::chrono::milliseconds(500); // after a held voice key is let go
     // "Listen to my microphone": silence queued ahead of the first frame (and after a stall), and
     // the most audio allowed to wait in BASS before frames are dropped.
     static constexpr std::size_t kMonitorPrimeSamples = (protocol::kFrequency / 1000u) * 40u;
@@ -234,9 +239,11 @@ private:
         bool         toggleLatched{false};
         bool         conflictWarned{false};
         bool         muteLatched{false};
+        bool         latchSawMute{false}; // the mute that latched this key has started (ends the latch for voice)
         bool         voiceDownLast{false};
     };
     std::vector<KeyBinding> activationKeys_{};
+    std::vector<std::uint8_t> physDownScratch_{}; // per activationKeys_ entry, this evaluation
 
     void pollActivationKeys(
         const CoreConfig& cfg,
@@ -297,6 +304,10 @@ private:
     VoiceActivityGate vadGate_{};
     bool              vadModeActive_{false};
     bool              vadSpeechOpen_{false};
+    // While another voice key is held the gate ignores speech, and for kVadResumeDelay after it is
+    // let go, so the end of that sentence never opens the voice key.
+    bool                                  vadPausedByKey_{false};
+    std::chrono::steady_clock::time_point vadResumeAt_{};
     float             vadGainDb_{0.0f};
     std::array<std::int16_t, kVadPreRollSamples> vadPreRoll_{};
     std::size_t       vadPreRollPos_{0};

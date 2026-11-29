@@ -28,6 +28,8 @@ This guide covers installing **SampVoice Plus** on your Windows GTA San Andreas 
 
 Settings (`sampvoice.ini`) and session logs live under `Documents\GTA San Andreas User Files\SAMP\sampvoice\` (created only when SA-MP runs; singleplayer GTA San Andreas is left completely untouched). Never leave an older `sampvoice.asi` installed alongside SampVoice Plus.
 
+When it opens, the installer checks whether a newer SampVoice Plus has been published (it reads the public "latest release" page, waiting at most a few seconds). If there is one, it offers **Open the download page** (setup closes and the page opens in your browser) or **Install X.Y.Z anyway**. Without internet nothing is shown, and silent installs skip the check.
+
 ### Installer Command-Line Options
 For automated or silent deployments of `SampVoice-Plus-Setup.exe`:
 * `/VERYSILENT` — runs non-interactively using **Backup** mode for any existing legacy SampVoice files.

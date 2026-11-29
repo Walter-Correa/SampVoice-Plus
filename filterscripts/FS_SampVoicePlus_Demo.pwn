@@ -1934,6 +1934,12 @@ static stock SvdCycleTalkModes(playerid)
         SvdTalkModesText(SvGetPlayerTalkModes(playerid), text, sizeof(text));
         format(msg, sizeof(msg), "{2ECC71}[SV+ Demo]{FFFFFF} Talk modes allowed for you: %s. Pick one in F11 > Microphone > Talk mode.", text);
         SendClientMessage(playerid, -1, msg);
+        // Since 1.7.0 voice detection waits until the player chooses the key it holds, and a key
+        // shows up in that list after it has been used once.
+        if (SvGetPlayerTalkModes(playerid) & SV_TALK_MODE_VOICE)
+        {
+            SendClientMessage(playerid, -1, "{2ECC71}[SV+ Demo]{FFFFFF} Voice detection: press B, N or M once, then choose that key in F11 > Microphone.");
+        }
     }
     SvdShowMainMenu(playerid);
 }

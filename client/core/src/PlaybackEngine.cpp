@@ -892,6 +892,11 @@ void PlaybackEngine::tick(const CoreConfig& cfg, bool /*voiceOcclusionEnabled*/)
             if (existingIdx != static_cast<std::size_t>(-1)) {
                 auto& dst = activeNowScratch_[existingIdx];
                 appendStreamTag(dst, activeStreamCountsScratch_[existingIdx], streamColor, streamNameScratch_);
+                // Heard on several streams with different icons (local chat and a phone call, say):
+                // the plain speaker icon, whatever order the streams come in.
+                if (dst.iconId != streamIcon) {
+                    dst.iconId = protocol::StreamIconId::Speaker;
+                }
                 dst.blocked = dst.blocked || blocked;
             } else {
                 const std::size_t newIdx = activeCount++;

@@ -111,6 +111,10 @@ en.LegacyRemoveDesc=Permanently removes legacy SampVoice. Uninstalling SampVoice
 en.LegacyRemoveConfigCheck=Also delete legacy SampVoice settings (Documents folder)
 en.SharedFilesNote=Shared game files (bass.dll, vorbisFile.dll, vorbisHooked.dll) are kept untouched.
 en.DowngradePromptFmt=A newer version (%1) is already installed. Install %2 anyway?
+en.UpdateInstruction=A newer version of SampVoice Plus is available
+en.UpdateTextFmt=SampVoice Plus %1 is available on the official page. This installer has version %2.
+en.UpdateOpenPage=Open the download page
+en.UpdateInstallAnywayFmt=Install %1 anyway
 en.UninstallKeepChangedWarn=The following file was modified after installation and was kept untouched:%n%1
 en.UninstallRemoveIni=Do you also want to remove your SampVoice Plus settings and logs in Documents\GTA San Andreas User Files\SAMP\sampvoice\?
 en.CloseGtaBeforeContinue=Please close GTA San Andreas before continuing.
@@ -156,6 +160,10 @@ id.LegacyRemoveDesc=Menghapus SampVoice lama secara permanen. Menghapus SampVoic
 id.LegacyRemoveConfigCheck=Hapus juga pengaturan SampVoice lama (folder Documents)
 id.SharedFilesNote=Berkas bersama game (bass.dll, vorbisFile.dll, vorbisHooked.dll) tetap dipertahankan.
 id.DowngradePromptFmt=Versi yang lebih baru (%1) sudah terpasang. Tetap pasang %2?
+id.UpdateInstruction=Versi SampVoice Plus yang lebih baru tersedia
+id.UpdateTextFmt=SampVoice Plus %1 tersedia di halaman resmi. Installer ini versi %2.
+id.UpdateOpenPage=Buka halaman unduhan
+id.UpdateInstallAnywayFmt=Tetap pasang %1
 id.UninstallKeepChangedWarn=Berkas berikut diubah setelah pemasangan dan tidak dihapus:%n%1
 id.UninstallRemoveIni=Hapus juga pengaturan Anda di Documents\GTA San Andreas User Files\SAMP\sampvoice\?
 id.CloseGtaBeforeContinue=Harap tutup GTA San Andreas sebelum melanjutkan.
@@ -201,6 +209,10 @@ de.LegacyRemoveDesc=Entfernt das alte SampVoice dauerhaft. Bei späterer Deinsta
 de.LegacyRemoveConfigCheck=Auch alte SampVoice-Einstellungen löschen (Ordner Dokumente)
 de.SharedFilesNote=Gemeinsame Spieldateien (bass.dll, vorbisFile.dll, vorbisHooked.dll) bleiben erhalten.
 de.DowngradePromptFmt=Eine neuere Version (%1) ist bereits installiert. %2 trotzdem installieren?
+de.UpdateInstruction=Eine neuere Version von SampVoice Plus ist verfügbar
+de.UpdateTextFmt=SampVoice Plus %1 ist auf der offiziellen Seite verfügbar. Dieses Setup enthält Version %2.
+de.UpdateOpenPage=Downloadseite öffnen
+de.UpdateInstallAnywayFmt=Trotzdem %1 installieren
 de.UninstallKeepChangedWarn=Diese Datei wurde nach der Installation geändert und nicht gelöscht:%n%1
 de.UninstallRemoveIni=Möchten Sie auch die Einstellungen unter Documents\GTA San Andreas User Files\SAMP\sampvoice\ entfernen?
 de.CloseGtaBeforeContinue=Bitte schließen Sie GTA San Andreas, bevor Sie fortfahren.
@@ -246,6 +258,10 @@ es.LegacyRemoveDesc=Elimina el SampVoice antiguo para siempre. Al desinstalar Sa
 es.LegacyRemoveConfigCheck=Eliminar también la configuración del SampVoice antiguo (carpeta Documentos)
 es.SharedFilesNote=Los archivos compartidos con el juego (bass.dll, vorbisFile.dll, vorbisHooked.dll) se conservan.
 es.DowngradePromptFmt=Ya hay instalada una versión más nueva (%1). ¿Instalar %2 de todos modos?
+es.UpdateInstruction=Hay una versión más nueva de SampVoice Plus
+es.UpdateTextFmt=SampVoice Plus %1 está disponible en la página oficial. Este instalador es la versión %2.
+es.UpdateOpenPage=Abrir la página de descarga
+es.UpdateInstallAnywayFmt=Instalar la %1 de todos modos
 es.UninstallKeepChangedWarn=Este archivo fue modificado tras la instalación y se conservó intacto:%n%1
 es.UninstallRemoveIni=¿Desea eliminar también su configuración en Documents\GTA San Andreas User Files\SAMP\sampvoice\?
 es.CloseGtaBeforeContinue=Cierre GTA San Andreas antes de continuar.
@@ -291,6 +307,10 @@ fr.LegacyRemoveDesc=Supprime définitivement l'ancien SampVoice. La désinstalla
 fr.LegacyRemoveConfigCheck=Supprimer aussi les paramètres de l'ancien SampVoice (dossier Documents)
 fr.SharedFilesNote=Les fichiers partagés avec le jeu (bass.dll, vorbisFile.dll, vorbisHooked.dll) sont conservés.
 fr.DowngradePromptFmt=Une version plus récente (%1) est déjà installée. Installer %2 quand même ?
+fr.UpdateInstruction=Une version plus récente de SampVoice Plus est disponible
+fr.UpdateTextFmt=SampVoice Plus %1 est disponible sur la page officielle. Ce programme d'installation contient la version %2.
+fr.UpdateOpenPage=Ouvrir la page de téléchargement
+fr.UpdateInstallAnywayFmt=Installer la %1 quand même
 fr.UninstallKeepChangedWarn=Ce fichier a été modifié après l'installation et a été conservé :%n%1
 fr.UninstallRemoveIni=Voulez-vous aussi supprimer vos paramètres dans Documents\GTA San Andreas User Files\SAMP\sampvoice\ ?
 fr.CloseGtaBeforeContinue=Veuillez fermer GTA San Andreas avant de continuer.
@@ -336,6 +356,10 @@ it.LegacyRemoveDesc=Rimuove per sempre il vecchio SampVoice. Disinstallando Samp
 it.LegacyRemoveConfigCheck=Elimina anche le impostazioni del vecchio SampVoice (cartella Documenti)
 it.SharedFilesNote=I file condivisi con il gioco (bass.dll, vorbisFile.dll, vorbisHooked.dll) vengono mantenuti.
 it.DowngradePromptFmt=È già installata una versione più recente (%1). Installare comunque %2?
+it.UpdateInstruction=È disponibile una versione più recente di SampVoice Plus
+it.UpdateTextFmt=SampVoice Plus %1 è disponibile sulla pagina ufficiale. Questo programma di installazione contiene la versione %2.
+it.UpdateOpenPage=Apri la pagina di download
+it.UpdateInstallAnywayFmt=Installa comunque la %1
 it.UninstallKeepChangedWarn=Questo file è stato modificato dopo l'installazione ed è stato mantenuto:%n%1
 it.UninstallRemoveIni=Rimuovere anche le impostazioni in Documents\GTA San Andreas User Files\SAMP\sampvoice\?
 it.CloseGtaBeforeContinue=Chiudi GTA San Andreas prima di continuare.
@@ -381,6 +405,10 @@ hu.LegacyRemoveDesc=Végleg törli a régi SampVoice-t. A SampVoice Plus későb
 hu.LegacyRemoveConfigCheck=A régi SampVoice beállításainak törlése is (Dokumentumok mappa)
 hu.SharedFilesNote=A játék közös fájljai (bass.dll, vorbisFile.dll, vorbisHooked.dll) megmaradnak.
 hu.DowngradePromptFmt=Már egy újabb verzió (%1) van telepítve. Mégis telepíti a %2 verziót?
+hu.UpdateInstruction=Elérhető a SampVoice Plus újabb verziója
+hu.UpdateTextFmt=A SampVoice Plus %1 elérhető a hivatalos oldalon. Ez a telepítő a %2 verziót tartalmazza.
+hu.UpdateOpenPage=Letöltési oldal megnyitása
+hu.UpdateInstallAnywayFmt=Mégis a %1 telepítése
 hu.UninstallKeepChangedWarn=Ez a fájl telepítés után megváltozott, ezért megmaradt:%n%1
 hu.UninstallRemoveIni=Törölni szeretnéd a beállításokat a Documents\GTA San Andreas User Files\SAMP\sampvoice\ mappából is?
 hu.CloseGtaBeforeContinue=Kérjük, zárd be a GTA San Andreas-t a folytatás előtt.
@@ -426,6 +454,10 @@ pl.LegacyRemoveDesc=Usuwa stary SampVoice na stałe. Późniejsze odinstalowanie
 pl.LegacyRemoveConfigCheck=Usuń również ustawienia starego SampVoice (folder Dokumenty)
 pl.SharedFilesNote=Współdzielone pliki gry (bass.dll, vorbisFile.dll, vorbisHooked.dll) pozostają nienaruszone.
 pl.DowngradePromptFmt=Nowsza wersja (%1) jest już zainstalowana. Czy mimo to zainstalować %2?
+pl.UpdateInstruction=Dostępna jest nowsza wersja SampVoice Plus
+pl.UpdateTextFmt=SampVoice Plus %1 jest dostępny na oficjalnej stronie. Ten instalator zawiera wersję %2.
+pl.UpdateOpenPage=Otwórz stronę pobierania
+pl.UpdateInstallAnywayFmt=Mimo to zainstaluj %1
 pl.UninstallKeepChangedWarn=Ten plik został zmieniony po instalacji i pozostał nienaruszony:%n%1
 pl.UninstallRemoveIni=Czy usunąć również ustawienia z Documents\GTA San Andreas User Files\SAMP\sampvoice\?
 pl.CloseGtaBeforeContinue=Zamknij GTA San Andreas przed kontynuowaniem.
@@ -471,6 +503,10 @@ pt.LegacyRemoveDesc=Remove o SampVoice antigo para sempre. Ao desinstalar o Samp
 pt.LegacyRemoveConfigCheck=Apagar também as configurações do SampVoice antigo (pasta Documentos)
 pt.SharedFilesNote=Os arquivos compartilhados com o jogo (bass.dll, vorbisFile.dll, vorbisHooked.dll) são mantidos.
 pt.DowngradePromptFmt=Uma versão mais nova (%1) já está instalada. Instalar a %2 mesmo assim?
+pt.UpdateInstruction=Existe uma versão mais nova do SampVoice Plus
+pt.UpdateTextFmt=O SampVoice Plus %1 está disponível na página oficial. Este instalador é a versão %2.
+pt.UpdateOpenPage=Abrir a página de download
+pt.UpdateInstallAnywayFmt=Instalar a %1 mesmo assim
 pt.UninstallKeepChangedWarn=O arquivo abaixo foi modificado após a instalação e foi preservado:%n%1
 pt.UninstallRemoveIni=Deseja também remover suas configurações em Documents\GTA San Andreas User Files\SAMP\sampvoice\?
 pt.CloseGtaBeforeContinue=Feche o GTA San Andreas antes de continuar.
@@ -516,6 +552,10 @@ ro.LegacyRemoveDesc=Șterge definitiv vechiul SampVoice. La dezinstalarea ulteri
 ro.LegacyRemoveConfigCheck=Șterge și setările vechiului SampVoice (folderul Documente)
 ro.SharedFilesNote=Fișierele partajate ale jocului (bass.dll, vorbisFile.dll, vorbisHooked.dll) sunt păstrate.
 ro.DowngradePromptFmt=O versiune mai nouă (%1) este deja instalată. Instalați %2 oricum?
+ro.UpdateInstruction=Este disponibilă o versiune mai nouă a SampVoice Plus
+ro.UpdateTextFmt=SampVoice Plus %1 este disponibil pe pagina oficială. Acest program de instalare conține versiunea %2.
+ro.UpdateOpenPage=Deschide pagina de descărcare
+ro.UpdateInstallAnywayFmt=Instalează totuși %1
 ro.UninstallKeepChangedWarn=Următorul fișier a fost modificat după instalare și a fost păstrat:%n%1
 ro.UninstallRemoveIni=Doriți să ștergeți și setările din Documents\GTA San Andreas User Files\SAMP\sampvoice\?
 ro.CloseGtaBeforeContinue=Închideți GTA San Andreas înainte de a continua.
@@ -561,6 +601,10 @@ vi.LegacyRemoveDesc=Xóa vĩnh viễn SampVoice cũ. Khi gỡ SampVoice Plus sau
 vi.LegacyRemoveConfigCheck=Xóa luôn cấu hình của SampVoice cũ (thư mục Documents)
 vi.SharedFilesNote=Các tệp dùng chung của game (bass.dll, vorbisFile.dll, vorbisHooked.dll) luôn được giữ nguyên.
 vi.DowngradePromptFmt=Phiên bản mới hơn (%1) đã được cài đặt. Vẫn cài đặt %2 chứ?
+vi.UpdateInstruction=Đã có phiên bản SampVoice Plus mới hơn
+vi.UpdateTextFmt=SampVoice Plus %1 đã có trên trang chính thức. Trình cài đặt này là phiên bản %2.
+vi.UpdateOpenPage=Mở trang tải xuống
+vi.UpdateInstallAnywayFmt=Vẫn cài đặt %1
 vi.UninstallKeepChangedWarn=Tệp sau đã bị chỉnh sửa sau khi cài đặt nên được giữ lại:%n%1
 vi.UninstallRemoveIni=Bạn có muốn xóa luôn cấu hình tại Documents\GTA San Andreas User Files\SAMP\sampvoice\ không?
 vi.CloseGtaBeforeContinue=Vui lòng đóng GTA San Andreas trước khi tiếp tục.
@@ -606,6 +650,10 @@ tr.LegacyRemoveDesc=Eski SampVoice'i kalıcı olarak siler. SampVoice Plus kald�
 tr.LegacyRemoveConfigCheck=Eski SampVoice ayarlarını da sil (Belgeler klasörü)
 tr.SharedFilesNote=Oyunun ortak dosyaları (bass.dll, vorbisFile.dll, vorbisHooked.dll) olduğu gibi korunur.
 tr.DowngradePromptFmt=Daha yeni bir sürüm (%1) zaten kurulu. Yine de %2 kurulsun mu?
+tr.UpdateInstruction=SampVoice Plus'ın daha yeni bir sürümü mevcut
+tr.UpdateTextFmt=SampVoice Plus %1 resmi sayfada mevcut. Bu kurulum %2 sürümünü içeriyor.
+tr.UpdateOpenPage=İndirme sayfasını aç
+tr.UpdateInstallAnywayFmt=Yine de %1 kur
 tr.UninstallKeepChangedWarn=Şu dosya kurulumdan sonra değiştirildiği için korundu:%n%1
 tr.UninstallRemoveIni=Documents\GTA San Andreas User Files\SAMP\sampvoice\ içindeki ayarlar da silinsin mi?
 tr.CloseGtaBeforeContinue=Lütfen devam etmeden önce GTA San Andreas'ı kapatın.
@@ -651,6 +699,10 @@ bg.LegacyRemoveDesc=Премахва стария SampVoice завинаги. П
 bg.LegacyRemoveConfigCheck=Изтрий и настройките на стария SampVoice (папка Документи)
 bg.SharedFilesNote=Споделените файлове на играта (bass.dll, vorbisFile.dll, vorbisHooked.dll) се запазват.
 bg.DowngradePromptFmt=По-нова версия (%1) вече е инсталирана. Да се инсталира ли %2 въпреки това?
+bg.UpdateInstruction=Налична е по-нова версия на SampVoice Plus
+bg.UpdateTextFmt=SampVoice Plus %1 е наличен на официалната страница. Тази инсталация съдържа версия %2.
+bg.UpdateOpenPage=Отвори страницата за изтегляне
+bg.UpdateInstallAnywayFmt=Инсталирай %1 въпреки това
 bg.UninstallKeepChangedWarn=Следният файл е променен след инсталацията и беше запазен:%n%1
 bg.UninstallRemoveIni=Искате ли да премахнете и настройките в Documents\GTA San Andreas User Files\SAMP\sampvoice\?
 bg.CloseGtaBeforeContinue=Моля, затворете GTA San Andreas, преди да продължите.
@@ -696,6 +748,10 @@ ru.LegacyRemoveDesc=Удаляет старый SampVoice навсегда. По
 ru.LegacyRemoveConfigCheck=Также удалить настройки старого SampVoice (папка Документы)
 ru.SharedFilesNote=Общие файлы игры (bass.dll, vorbisFile.dll, vorbisHooked.dll) сохраняются без изменений.
 ru.DowngradePromptFmt=Более новая версия (%1) уже установлена. Всё равно установить %2?
+ru.UpdateInstruction=Доступна более новая версия SampVoice Plus
+ru.UpdateTextFmt=SampVoice Plus %1 доступен на официальной странице. Этот установщик содержит версию %2.
+ru.UpdateOpenPage=Открыть страницу загрузки
+ru.UpdateInstallAnywayFmt=Всё равно установить %1
 ru.UninstallKeepChangedWarn=Этот файл был изменён после установки и сохранён без изменений:%n%1
 ru.UninstallRemoveIni=Удалить также ваши настройки из Documents\GTA San Andreas User Files\SAMP\sampvoice\?
 ru.CloseGtaBeforeContinue=Пожалуйста, закройте GTA San Andreas перед продолжением.
@@ -741,6 +797,10 @@ uk.LegacyRemoveDesc=Видаляє старий SampVoice назавжди. Пі
 uk.LegacyRemoveConfigCheck=Також видалити налаштування старого SampVoice (папка Документи)
 uk.SharedFilesNote=Спільні файли гри (bass.dll, vorbisFile.dll, vorbisHooked.dll) залишаються без змін.
 uk.DowngradePromptFmt=Новіша версія (%1) вже встановлена. Усе одно встановити %2?
+uk.UpdateInstruction=Доступна новіша версія SampVoice Plus
+uk.UpdateTextFmt=SampVoice Plus %1 доступний на офіційній сторінці. Цей інсталятор містить версію %2.
+uk.UpdateOpenPage=Відкрити сторінку завантаження
+uk.UpdateInstallAnywayFmt=Усе одно встановити %1
 uk.UninstallKeepChangedWarn=Цей файл був змінений після встановлення і залишений без змін:%n%1
 uk.UninstallRemoveIni=Видалити також ваші налаштування в Documents\GTA San Andreas User Files\SAMP\sampvoice\?
 uk.CloseGtaBeforeContinue=Будь ласка, закрийте GTA San Andreas перед продовженням.
@@ -1193,6 +1253,83 @@ begin
     Result := ExpandConstant('{userdocs}\GTA San Andreas User Files\sampvoice');
 end;
 
+const
+  WinHttpOptionEnableRedirects = 6;
+
+{ Latest published release from the redirect of the public "latest release" page (no API, so no
+  rate limit; drafts and pre-releases never count). Any failure (offline, firewall, proxy, old TLS
+  on Windows 7) returns False and setup continues as usual. }
+function TryGetLatestReleaseVersion(var LatestVersion: string): Boolean;
+var
+  Request: Variant;
+  Location, Tag: string;
+  P, I: Integer;
+begin
+  Result := False;
+  LatestVersion := '';
+  try
+    Request := CreateOleObject('WinHttp.WinHttpRequest.5.1');
+    Request.SetTimeouts(2500, 2500, 2500, 2500);
+    Request.Open('GET', '{#MyDownloadURL}', False);
+    Request.Option[WinHttpOptionEnableRedirects] := False;
+    Request.SetRequestHeader('User-Agent', 'SampVoicePlus-Setup/{#MyAppVersion}');
+    Request.Send('');
+    Location := Request.GetResponseHeader('Location');
+    P := Pos('/releases/tag/', Location);
+    if P = 0 then
+    begin
+      Log(Format('Update check: unexpected answer (status %d).', [Integer(Request.Status)]));
+      Exit;
+    end;
+    Tag := Copy(Location, P + Length('/releases/tag/'), Length(Location));
+    if (Tag <> '') and ((Tag[1] = 'v') or (Tag[1] = 'V')) then
+      Delete(Tag, 1, 1);
+    for I := 1 to Length(Tag) do
+    begin
+      if not (((Tag[I] >= '0') and (Tag[I] <= '9')) or (Tag[I] = '.')) then
+      begin
+        Tag := Copy(Tag, 1, I - 1);
+        Break;
+      end;
+    end;
+    if (Tag = '') or (Pos('.', Tag) = 0) then
+    begin
+      Log('Update check: unexpected release address ' + Location);
+      Exit;
+    end;
+    LatestVersion := Tag;
+    Result := True;
+  except
+    Log('Update check skipped: ' + GetExceptionMessage);
+  end;
+end;
+
+{ False when the player chose to open the download page (setup then closes). }
+function OfferNewerRelease(): Boolean;
+var
+  Latest: string;
+  ErrCode: Integer;
+begin
+  Result := True;
+  if not TryGetLatestReleaseVersion(Latest) then
+    Exit;
+  if CompareNumericVersions(Latest, '{#MyAppVersion}') <= 0 then
+  begin
+    Log(Format('Update check: latest release %s, this installer %s (up to date).', [Latest, '{#MyAppVersion}']));
+    Exit;
+  end;
+  Log(Format('Update check: release %s is newer than this installer (%s).', [Latest, '{#MyAppVersion}']));
+  if TaskDialogMsgBox(CustomMessage('UpdateInstruction'),
+                      FmtMessage(CustomMessage('UpdateTextFmt'), [Latest, '{#MyAppVersion}']),
+                      mbInformation, MB_YESNO, [CustomMessage('UpdateOpenPage'),
+                        FmtMessage(CustomMessage('UpdateInstallAnywayFmt'), ['{#MyAppVersion}'])], 0) = IDYES then
+  begin
+    ShellExec('open', '{#MyDownloadURL}', '', '', SW_SHOWNORMAL, ewNoWait, ErrCode);
+    Log('Update check: opened the download page; setup closed.');
+    Result := False;
+  end;
+end;
+
 function IsGtaRunning: Boolean;
 begin
   Result := FindWindowByClassName('Grand theft auto San Andreas') <> 0;
@@ -1205,6 +1342,14 @@ var
 begin
   Result := True;
   DowngradeConfirmedVersion := '';
+  if not WizardSilent then
+  begin
+    if not OfferNewerRelease() then
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
   if FindAppInUninstallRegistry('{#PlusAppKey}', '', True, UninstPath, DispName, DispVer) and (DispVer <> '') then
   begin
     Cmp := CompareNumericVersions(DispVer, '{#MyAppVersion}');

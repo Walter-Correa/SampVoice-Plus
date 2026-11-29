@@ -6,6 +6,7 @@
 #include "samp/SampBridge.hpp"
 #include "svplus/common/Logger.hpp"
 #include "svplus/common/Version.hpp"
+#include "platform/UpdateChecker.hpp"
 #include "ui/D3D9Hook.hpp"
 #include "ui/HudOverlay.hpp"
 #include "util/Utf8Util.hpp"
@@ -955,6 +956,26 @@ void ConfigMenu::renderChromeHeader(const config::ClientConfig& cfg,
     ImGui::TextDisabled("%s", layout.longestText(actualVer, {actualVer, longestVer}));
     ImGui::EndGroup();
 
+    // A newer release: the notice goes right-aligned on this row when it fits (no extra height), else
+    // the footer shows it in place of the hint.
+    updateNoticeInHeader_ = false;
+    if (!layout.measuring() && platform::UpdateChecker::instance().updateAvailable()) {
+        const float rowEndX  = ImGui::GetItemRectMax().x;
+        const ImVec2 after   = ImGui::GetCursorScreenPos();
+        const float rightX   = after.x + ImGui::GetContentRegionAvail().x;
+        const float noticeW  = updateNoticeWidth(loc);
+        const auto& st       = ImGui::GetStyle();
+        if (rightX - rowEndX >= noticeW + 24.0f) {
+            float y = groupTopY + textVertOffset - st.FramePadding.y;
+            y = (std::min)(y, after.y - st.ItemSpacing.y - ImGui::GetFrameHeight());
+            y = (std::max)(y, brandOrigin.y);
+            ImGui::SetCursorScreenPos(ImVec2(rightX - noticeW, y));
+            drawUpdateNotice(loc);
+            ImGui::SetCursorScreenPos(after);
+            updateNoticeInHeader_ = true;
+        }
+    }
+
     ImGui::Separator();
 
     {
@@ -1037,6 +1058,54 @@ void ConfigMenu::renderChromeHeader(const config::ClientConfig& cfg,
     }
 }
 
+float ConfigMenu::updateNoticeWidth(Localization& loc) const {
+    const auto& st = ImGui::GetStyle();
+    const auto& updater = platform::UpdateChecker::instance();
+    char text[160];
+    std::snprintf(text, sizeof(text), loc.tr(TextKey::UpdateAvailableFmt), updater.latestVersion().c_str());
+    const float textW = ImGui::CalcTextSize(updater.openFailed() ? loc.tr(TextKey::UpdateOpenFailed) : text).x;
+    const float downloadW = ImGui::CalcTextSize(loc.tr(TextKey::UpdateDownload)).x + st.FramePadding.x * 2.0f;
+    const float copyW = (std::max)(ImGui::CalcTextSize(loc.tr(TextKey::UpdateCopyLink)).x,
+                                   ImGui::CalcTextSize(loc.tr(TextKey::UpdateLinkCopied)).x) +
+                        st.FramePadding.x * 2.0f;
+    return textW + 8.0f + downloadW + 6.0f + copyW;
+}
+
+void ConfigMenu::drawUpdateNotice(Localization& loc) const {
+    const auto& st = ImGui::GetStyle();
+    auto& updater = platform::UpdateChecker::instance();
+    char text[160];
+    std::snprintf(text, sizeof(text), loc.tr(TextKey::UpdateAvailableFmt), updater.latestVersion().c_str());
+    ImGui::AlignTextToFramePadding();
+    if (updater.openFailed()) {
+        ImGui::TextColored(ImVec4(0.95f, 0.42f, 0.42f, 1.0f), "%s", loc.tr(TextKey::UpdateOpenFailed));
+    } else {
+        ImGui::TextColored(ImVec4(0.96f, 0.80f, 0.28f, 1.0f), "%s", text);
+    }
+    ImGui::SameLine(0.0f, 8.0f);
+    if (ImGui::Button((std::string(loc.tr(TextKey::UpdateDownload)) + "###SvUpdateDownload").c_str())) {
+        updater.openReleasePage(D3D9Hook::instance().gameWindowAtomic());
+    }
+    if (ImGui::IsItemHovered()) {
+        setWrappedTooltip(loc.tr(TextKey::UpdateDownloadTip));
+    }
+    ImGui::SameLine(0.0f, 6.0f);
+    // Same width with either label, so the row does not shift after a copy.
+    const float copyW = (std::max)(ImGui::CalcTextSize(loc.tr(TextKey::UpdateCopyLink)).x,
+                                   ImGui::CalcTextSize(loc.tr(TextKey::UpdateLinkCopied)).x) +
+                        st.FramePadding.x * 2.0f;
+    const bool copied = ImGui::GetTime() < linkCopiedUntil_;
+    const char* copyLbl = copied ? loc.tr(TextKey::UpdateLinkCopied) : loc.tr(TextKey::UpdateCopyLink);
+    if (ImGui::Button((std::string(copyLbl) + "###SvUpdateCopy").c_str(), ImVec2(copyW, 0.0f))) {
+        ImGui::SetClipboardText(platform::UpdateChecker::kReleasePageUrl);
+        linkCopiedUntil_ = ImGui::GetTime() + 2.5;
+        SVPLUS_LOG_INF_CAT("update", "Copied the release page link to the clipboard");
+    }
+    if (ImGui::IsItemHovered()) {
+        setWrappedTooltip(loc.tr(TextKey::UpdateCopyTip));
+    }
+}
+
 void ConfigMenu::renderChromeFooter(config::ClientConfig& cfg,
                                     Localization& loc,
                                     MenuLayout& layout,
@@ -1051,7 +1120,11 @@ void ConfigMenu::renderChromeFooter(config::ClientConfig& cfg,
     const bool showAutoBtn = layout.visible(cfg.menuSizeManual);
     const float rowAvailW = layout.availWidth();
     ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("%s", hintTxt);
+    if (!layout.measuring() && !updateNoticeInHeader_ && platform::UpdateChecker::instance().updateAvailable()) {
+        drawUpdateNotice(loc);
+    } else {
+        ImGui::TextDisabled("%s", hintTxt);
+    }
     if (showAutoBtn) {
         if (layout.measuring() && layout.passWidth() <= 0.0f) {
             ImGui::SameLine(0.0f, style.ItemSpacing.x);
@@ -2086,6 +2159,36 @@ void ConfigMenu::renderMicrophoneTabWithState(config::ClientConfig& cfg,
     renderMicrophoneTabWithLayout(cfg, loc, toggleAllowed, voiceAllowed, normalLayout, dirty);
 }
 
+namespace {
+
+// Channels each key opens: what this session learned, and for keys not used yet the channels
+// remembered for this server from earlier sessions.
+std::vector<net::KeyStreamInfo> effectiveKeyStreams(const config::ClientConfig& cfg) {
+    std::vector<net::KeyStreamInfo> keys = net::VoiceClient::instance().keyStreamsSnapshot();
+    for (const auto& saved : cfg.voiceKeyChannelsFor(samp::SampBridge::instance().getServerEndpointKey())) {
+        auto it = std::find_if(keys.begin(), keys.end(), [&](const net::KeyStreamInfo& k) { return k.vk == saved.vk; });
+        if (it != keys.end() && it->state != net::KeyStreamInfo::State::Unknown) {
+            continue;
+        }
+        net::KeyStreamInfo remembered{saved.vk,
+                                      saved.noStream ? net::KeyStreamInfo::State::NoStream
+                                                     : net::KeyStreamInfo::State::Streams,
+                                      {}, {}};
+        for (const auto& ch : saved.channels) {
+            remembered.streams.push_back(net::LocalSpeakerStreamTag{0u, ch.color, ch.name, ch.kind});
+            remembered.lastUse.push_back(0u);
+        }
+        if (it != keys.end()) {
+            *it = std::move(remembered);
+        } else {
+            keys.push_back(std::move(remembered));
+        }
+    }
+    return keys;
+}
+
+} // namespace
+
 void ConfigMenu::renderMicrophoneTabWithLayout(config::ClientConfig& cfg,
                                                Localization& loc,
                                                bool toggleAllowed,
@@ -2177,61 +2280,132 @@ void ConfigMenu::renderMicrophoneTabWithLayout(config::ClientConfig& cfg,
             dirty = true;
         }
 
-        std::uint64_t keysGen = 0;
-        const std::vector<std::uint8_t> keys =
-            layout.measuring() ? std::vector<std::uint8_t>{} : capture.registeredKeysSnapshot(&keysGen);
-        const std::uint8_t keyInUse = layout.measuring() ? std::uint8_t{0} : capture.voiceActivationKeyInUse();
-        const std::string inUseName = (keyInUse != 0u) ? config::formatVirtualKeyName(keyInUse) : std::string("-");
-        char autoBuf[96]{};
-        std::snprintf(autoBuf, sizeof(autoBuf), loc.tr(TextKey::VoiceActivationKeyAutoFmt), inUseName.c_str());
-        char autoSample[96]{};
-        std::snprintf(autoSample, sizeof(autoSample), loc.tr(TextKey::VoiceActivationKeyAutoFmt), "PageDown");
-        const bool chosenRegistered =
-            cfg.voiceActivationKey != 0u &&
-            std::find(keys.begin(), keys.end(), cfg.voiceActivationKey) != keys.end();
-        const std::string chosenName = chosenRegistered ? config::formatVirtualKeyName(cfg.voiceActivationKey)
-                                                        : std::string(autoBuf);
-        const char* keyLbl = loc.tr(TextKey::VoiceActivationKeyLabel);
-        ImGui::SetNextItemWidth(fitRowItemWidth(keyLbl, 0.0f));
-        if (ImGui::BeginCombo(keyLbl, layout.longestText(chosenName.c_str(), {autoSample})) && !layout.measuring()) {
-            if (ImGui::Selectable(autoBuf, !chosenRegistered) && cfg.voiceActivationKey != 0u) {
-                cfg.voiceActivationKey = 0u;
-                dirty = true;
+        // The player picks the key per server (no automatic pick: with several channels it would
+        // be a guess, an admin key for example). Only keys that opened a voice channel in this
+        // session are offered, named with their channels; a key used for something else (a menu)
+        // never is. The saved key keeps working before it is used again.
+        std::vector<std::uint8_t> keys;
+        if (!layout.measuring()) {
+            for (const std::uint8_t vk : capture.registeredKeysSnapshot()) {
+                if (static_cast<std::uint32_t>(vk) != cfg.menuHotkey) {
+                    keys.push_back(vk);
+                }
             }
+        }
+        const std::vector<net::KeyStreamInfo> learned =
+            layout.measuring() ? std::vector<net::KeyStreamInfo>{} : effectiveKeyStreams(cfg);
+        auto keyLabel = [&learned](std::uint8_t vk) {
+            std::string label = config::formatVirtualKeyName(vk);
+            const auto it = std::find_if(learned.begin(), learned.end(),
+                                         [vk](const net::KeyStreamInfo& k) { return k.vk == vk; });
+            if (it != learned.end() && it->state == net::KeyStreamInfo::State::Streams && !it->streams.empty()) {
+                label += " - ";
+                for (std::size_t s = 0; s < it->streams.size(); ++s) {
+                    label += (s > 0) ? ", " : "";
+                    label += it->streams[s].name.empty() ? std::string("-") : it->streams[s].name;
+                }
+            }
+            return label;
+        };
+        auto hasChannel = [&learned](std::uint8_t vk) {
+            const auto it = std::find_if(learned.begin(), learned.end(),
+                                         [vk](const net::KeyStreamInfo& k) { return k.vk == vk; });
+            return it != learned.end() && it->state == net::KeyStreamInfo::State::Streams;
+        };
+        const bool chosen = cfg.voiceActivationKey != 0u;
+        const bool chosenRegistered =
+            chosen && std::find(keys.begin(), keys.end(), cfg.voiceActivationKey) != keys.end();
+        const char* keyLbl = loc.tr(TextKey::VoiceActivationKeyLabel);
+        const float keyComboW = fitRowItemWidth(keyLbl, 0.0f);
+        const float keyPreviewMaxW =
+            (std::max)(40.0f, keyComboW - ImGui::GetFrameHeight() - style.FramePadding.x * 2.0f);
+        const std::string chosenText = chosen
+            ? fitUtf8TextToWidth(keyLabel(cfg.voiceActivationKey), keyPreviewMaxW)
+            : std::string(loc.tr(TextKey::VoiceActivationKeyChoose));
+        ImGui::SetNextItemWidth(keyComboW);
+        if (ImGui::BeginCombo(keyLbl, layout.longestText(chosenText.c_str(), {loc.tr(TextKey::VoiceActivationKeyChoose), "PageDown"})) &&
+            !layout.measuring()) {
+            bool anyUnused = false;
+            bool anyListed = false;
             for (const std::uint8_t vk : keys) {
-                if (static_cast<std::uint32_t>(vk) == cfg.menuHotkey) {
+                if (!hasChannel(vk)) {
+                    const auto it = std::find_if(learned.begin(), learned.end(),
+                                                 [vk](const net::KeyStreamInfo& k) { return k.vk == vk; });
+                    anyUnused = anyUnused || it == learned.end() || it->state == net::KeyStreamInfo::State::Unknown;
                     continue;
                 }
-                const std::string name = config::formatVirtualKeyName(vk);
-                const bool selected = chosenRegistered && vk == cfg.voiceActivationKey;
-                if (ImGui::Selectable((name + "##VadKey" + std::to_string(vk)).c_str(), selected) &&
-                    cfg.voiceActivationKey != vk) {
+                anyListed = true;
+                const bool selected = vk == cfg.voiceActivationKey;
+                if (ImGui::Selectable((keyLabel(vk) + "##VadKey" + std::to_string(vk)).c_str(), selected) && !selected) {
+                    const auto& samp = samp::SampBridge::instance();
                     cfg.voiceActivationKey = vk;
+                    (void)cfg.setVoiceActivationKey(samp.getServerHostname(), samp.getServerEndpointKey(), vk);
                     dirty = true;
                 }
                 if (selected) {
                     ImGui::SetItemDefaultFocus();
                 }
             }
+            if (anyUnused || !anyListed) {
+                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + (std::max)(160.0f, keyComboW));
+                ImGui::TextDisabled("%s", loc.tr(TextKey::VoiceActivationKeysHint));
+                ImGui::PopTextWrapPos();
+            }
             ImGui::EndCombo();
         }
 
-        const bool noKeys = !layout.measuring() && keyInUse == 0u;
-        const bool detected = !layout.measuring() && capture.voiceDetected() && capture.isTransmitting();
-        const char* vadStatus = noKeys
-            ? loc.tr(TextKey::VoiceActivationNoKeys)
-            : (detected ? loc.tr(TextKey::VoiceActivationDetected) : loc.tr(TextKey::VoiceActivationWaiting));
+        enum class VadState { NoKeys, ChooseKey, KeyMissing, Waiting, Detected };
+        VadState vadState = VadState::Waiting;
+        if (!layout.measuring()) {
+            if (keys.empty()) {
+                vadState = VadState::NoKeys;
+            } else if (!chosen) {
+                vadState = VadState::ChooseKey;
+            } else if (!chosenRegistered) {
+                vadState = VadState::KeyMissing;
+            } else if (capture.voiceDetected() && capture.isTransmitting()) {
+                vadState = VadState::Detected;
+            }
+        }
+        const char* vadStatus = loc.tr(TextKey::VoiceActivationWaiting);
+        switch (vadState) {
+            case VadState::NoKeys:     vadStatus = loc.tr(TextKey::VoiceActivationNoKeys); break;
+            case VadState::ChooseKey:  vadStatus = loc.tr(TextKey::VoiceActivationChooseKey); break;
+            case VadState::KeyMissing: vadStatus = loc.tr(TextKey::VoiceActivationKeyMissing); break;
+            case VadState::Detected:   vadStatus = loc.tr(TextKey::VoiceActivationDetected); break;
+            case VadState::Waiting:    break;
+        }
         const char* vadStatusForSize = layout.longestText(
             vadStatus,
             {loc.tr(TextKey::VoiceActivationNoKeys), loc.tr(TextKey::VoiceActivationDetected),
-             loc.tr(TextKey::VoiceActivationWaiting)});
-        const ImVec4 vadCol = noKeys ? ImVec4(0.95f, 0.70f, 0.30f, 1.0f)
-                                     : (detected ? ImVec4(0.40f, 0.85f, 0.45f, 1.0f)
-                                                 : ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+             loc.tr(TextKey::VoiceActivationWaiting), loc.tr(TextKey::VoiceActivationChooseKey),
+             loc.tr(TextKey::VoiceActivationKeyMissing)});
+        const bool vadWarning = vadState == VadState::NoKeys || vadState == VadState::ChooseKey ||
+                                vadState == VadState::KeyMissing;
+        const ImVec4 vadCol = vadWarning ? ImVec4(0.95f, 0.70f, 0.30f, 1.0f)
+                                         : (vadState == VadState::Detected ? ImVec4(0.40f, 0.85f, 0.45f, 1.0f)
+                                                                           : ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
         // Status beside the key list (one row less, so the tab still fits a 768 px high screen).
         ImGui::PushStyleColor(ImGuiCol_Text, vadCol);
         layout.sameLineWrappedText(layout.measuring() ? vadStatusForSize : vadStatus, 140.0f, false);
         ImGui::PopStyleColor();
+        // Keep the row as wide as its longest status (up to the 340 px the preferred width reserves
+        // for a side note), so the key box beside the settings does not move each time the status
+        // changes (waiting / voice detected).
+        if (!layout.measuring()) {
+            float longestW = 0.0f;
+            for (const TextKey k : {TextKey::VoiceActivationNoKeys, TextKey::VoiceActivationDetected,
+                                    TextKey::VoiceActivationWaiting, TextKey::VoiceActivationChooseKey,
+                                    TextKey::VoiceActivationKeyMissing}) {
+                longestW = (std::max)(longestW, ImGui::CalcTextSize(loc.tr(k)).x);
+            }
+            longestW = (std::min)(longestW, 338.0f);
+            const ImVec2 statusSize = ImGui::GetItemRectSize();
+            if (statusSize.y < ImGui::GetTextLineHeight() * 1.5f && longestW > statusSize.x) {
+                ImGui::SameLine(0.0f, 0.0f);
+                ImGui::Dummy(ImVec2((std::max)(0.0f, (std::min)(longestW - statusSize.x, ImGui::GetContentRegionAvail().x)), 1.0f));
+            }
+        }
         ImGui::Unindent(12.0f);
     }
 
@@ -2320,10 +2494,56 @@ void ConfigMenu::renderMicrophoneTabWithLayout(config::ClientConfig& cfg,
     // every language on a wide enough screen), the minimum width does not (hidden on narrow windows).
     constexpr float kKeyBoxGap  = 28.0f;
     constexpr float kKeyBoxMinW = 300.0f;
-    constexpr float kKeyBoxMaxW = 460.0f;
+    constexpr float kKeyBoxMaxW = 520.0f;
+    // The widest row (key, channel, kind and the voice detection tag) sets the width the preferred
+    // measure reserves, so nothing is cut; the measure repeats every 250 ms and follows new channels.
+    const bool keyBoxLive = layout.mode() == MeasureMode::MeasurePreferred || !layout.measuring();
+    std::vector<std::uint8_t> boxKeys;
+    std::vector<net::KeyStreamInfo> boxLearned;
+    std::uint8_t boxVoiceKey = 0;
+    float keyColW = 0.0f;
+    float keyBoxContentW = kKeyBoxMinW;
+    if (keyBoxLive) {
+        for (const std::uint8_t vk : capture.registeredKeysSnapshot()) {
+            if (static_cast<std::uint32_t>(vk) != cfg.menuHotkey) {
+                boxKeys.push_back(vk);
+            }
+        }
+        boxLearned = effectiveKeyStreams(cfg);
+        boxVoiceKey = (voiceAllowed && cfg.talkMode == config::TalkMode::VoiceActivation)
+                          ? capture.voiceActivationKeyInUse()
+                          : std::uint8_t{0};
+        keyColW = ImGui::CalcTextSize("W").x;
+        for (const std::uint8_t vk : boxKeys) {
+            keyColW = (std::max)(keyColW, ImGui::CalcTextSize(config::formatVirtualKeyName(vk).c_str()).x);
+        }
+        keyColW += style.ItemSpacing.x * 2.0f;
+        const float tagW = 8.0f + ImGui::CalcTextSize(loc.tr(TextKey::VoiceKeysVoiceTag)).x;
+        float rowsW = ImGui::CalcTextSize(loc.tr(TextKey::VoiceKeysTitle)).x;
+        for (const std::uint8_t vk : boxKeys) {
+            const auto it = std::find_if(boxLearned.begin(), boxLearned.end(),
+                                         [vk](const net::KeyStreamInfo& k) { return k.vk == vk; });
+            const float voiceW = (vk == boxVoiceKey) ? tagW : 0.0f;
+            if (it == boxLearned.end() || it->state != net::KeyStreamInfo::State::Streams || it->streams.empty()) {
+                const bool unused = it == boxLearned.end() || it->state == net::KeyStreamInfo::State::Unknown;
+                rowsW = (std::max)(rowsW, keyColW + voiceW +
+                    ImGui::CalcTextSize(loc.tr(unused ? TextKey::VoiceKeysUnused : TextKey::VoiceKeysNoStream)).x);
+            } else {
+                for (std::size_t si = 0; si < it->streams.size(); ++si) {
+                    const auto& tag = it->streams[si];
+                    char kindBuf[64];
+                    std::snprintf(kindBuf, sizeof(kindBuf), "(%s)",
+                                  loc.tr(tag.kind != 0u ? TextKey::StreamKindLocal : TextKey::StreamKindGlobal));
+                    rowsW = (std::max)(rowsW, keyColW + ImGui::CalcTextSize(tag.name.empty() ? "-" : tag.name.c_str()).x +
+                                                  6.0f + ImGui::CalcTextSize(kindBuf).x + (si == 0 ? voiceW : 0.0f));
+                }
+            }
+        }
+        keyBoxContentW = std::clamp(rowsW + style.WindowPadding.x * 2.0f + style.ScrollbarSize, kKeyBoxMinW, kKeyBoxMaxW);
+    }
     if (layout.mode() == MeasureMode::MeasurePreferred) {
         ImGui::SameLine(0.0f, 0.0f);
-        ImGui::Dummy(ImVec2(kKeyBoxGap + kKeyBoxMinW, 1.0f));
+        ImGui::Dummy(ImVec2(kKeyBoxGap + keyBoxContentW, 1.0f));
     }
     if (!layout.measuring()) {
         const ImVec2 settingsMax = ImGui::GetItemRectMax();
@@ -2331,7 +2551,7 @@ void ConfigMenu::renderMicrophoneTabWithLayout(config::ClientConfig& cfg,
         const float freeW = settingsRight - settingsMax.x - kKeyBoxGap;
         const float boxH  = settingsMax.y - settingsStart.y;
         if (freeW >= kKeyBoxMinW && boxH > ImGui::GetFrameHeight() * 3.0f) {
-            const float boxW = (std::min)(freeW, kKeyBoxMaxW);
+            const float boxW = (std::min)(freeW, (std::max)(keyBoxContentW, 460.0f));
             ImGui::SetCursorScreenPos(ImVec2(settingsRight - boxW, settingsStart.y));
             if (layout.beginListChild("##VoiceKeysBox", boxW, boxH, true)) {
                 ImGui::TextUnformatted(loc.tr(TextKey::VoiceKeysTitle));
@@ -2339,17 +2559,9 @@ void ConfigMenu::renderMicrophoneTabWithLayout(config::ClientConfig& cfg,
                     setWrappedTooltip(loc.tr(TextKey::VoiceKeysTip));
                 }
                 ImGui::Separator();
-                const std::vector<std::uint8_t> keys = capture.registeredKeysSnapshot();
-                const std::vector<net::KeyStreamInfo> learned = net::VoiceClient::instance().keyStreamsSnapshot();
-                const std::uint8_t voiceKey =
-                    (voiceAllowed && cfg.talkMode == config::TalkMode::VoiceActivation)
-                        ? capture.voiceActivationKeyInUse()
-                        : std::uint8_t{0};
-                float keyColW = ImGui::CalcTextSize("PageDown").x;
-                for (const std::uint8_t vk : keys) {
-                    keyColW = (std::max)(keyColW, ImGui::CalcTextSize(config::formatVirtualKeyName(vk).c_str()).x);
-                }
-                keyColW += style.ItemSpacing.x * 2.0f;
+                const std::vector<std::uint8_t>& keys = boxKeys;
+                const std::vector<net::KeyStreamInfo>& learned = boxLearned;
+                const std::uint8_t voiceKey = boxVoiceKey;
                 bool anyKey = false;
                 for (const std::uint8_t vk : keys) {
                     if (static_cast<std::uint32_t>(vk) == cfg.menuHotkey) {
