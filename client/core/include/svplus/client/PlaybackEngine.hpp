@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -37,6 +38,13 @@ public:
     void updateStreamDistance(std::uint32_t streamId, float distance);
     void updateStreamPosition(std::uint32_t streamId, protocol::Vec3f position);
     void updateStreamInfo(std::uint32_t streamId, std::uint32_t color, std::string_view name);
+    /// Name, color and type of a stream this client knows (thread-safe).
+    struct StreamLabel {
+        std::uint32_t color{0};
+        std::string   name{};
+        bool          positional{false};
+    };
+    [[nodiscard]] std::optional<StreamLabel> streamLabel(std::uint32_t streamId) const;
     void setStreamIcon(std::uint32_t streamId, protocol::StreamIconId iconId);
     void setListenerDisabled(bool disabled);
     void setStreamParameter(std::uint32_t streamId, std::uint32_t paramId, float value);

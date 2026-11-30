@@ -18,6 +18,11 @@ inline constexpr int           kMaxPlayerVolume      = 200;
 inline constexpr int           kDefaultMicroGain     = 100;
 inline constexpr int           kMaxMicroGain         = 200;
 inline constexpr int           kDefaultVoiceActivationSensitivity = 50;
+inline constexpr int           kDefaultVoiceActivationHoldMs = 3000; // key held after the last word
+inline constexpr int           kMinVoiceActivationHoldMs     = 1000;
+inline constexpr int           kMaxVoiceActivationHoldMs     = 5000;
+inline constexpr int           kDefaultPttReleaseDelayMs     = 500;  // a key let go by hand keeps talking this long
+inline constexpr int           kMaxPttReleaseDelayMs         = 1000;
 
 enum class TalkMode : std::uint8_t {
     PushToTalk      = 0,
@@ -71,6 +76,10 @@ struct CoreConfig {
     // never picked automatically, since each server key opens a different channel)
     int          voiceActivationSensitivity{kDefaultVoiceActivationSensitivity};
     std::uint8_t voiceActivationKey{0};
+    int          voiceActivationHoldMs{kDefaultVoiceActivationHoldMs}; // 1000 .. 5000
+    // Push-to-talk release delay: a key let go by hand keeps transmitting this long, so the last
+    // syllable is not cut (also for keys pressed by hand in voice detection; never for toggle)
+    int          pttReleaseDelayMs{kDefaultPttReleaseDelayMs}; // 0 .. 1000
 
     // Voice effects: true plays other players without player voice effects or stream effects
     // (stream voice effect presets and DX8)

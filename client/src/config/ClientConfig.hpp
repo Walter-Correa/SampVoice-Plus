@@ -34,6 +34,7 @@ inline constexpr int   kDefaultOverheadIconBgOpacity  = 55;
 inline constexpr int   kDefaultOverheadIconHeight     = 0;
 inline constexpr int   kDefaultSpeakerListBgOpacity   = 45;
 inline constexpr int   kDefaultSpeakerListMax         = 5;
+inline constexpr int   kDefaultChannelBoxBgOpacity    = 45;
 inline constexpr int   kDefaultLocalVolume            = svplus::client::kDefaultLocalVolume;
 inline constexpr int   kDefaultGlobalVolume           = svplus::client::kDefaultGlobalVolume;
 inline constexpr int   kMaxChannelVolume              = svplus::client::kMaxChannelVolume;
@@ -99,6 +100,12 @@ struct ClientConfig : public svplus::client::CoreConfig {
     int           overheadIconBgOpacity{kDefaultOverheadIconBgOpacity}; // 0 .. 100
     int           overheadIconHeight{kDefaultOverheadIconHeight};       // 0 .. 60 px above nametag
     float         speakerIconScale{kDefaultSpeakerIconScale};
+    // Channel box: the channels you are talking on, shown above the microphone icon while you talk
+    bool          showChannelBox{false};
+    int           channelBoxBgOpacity{kDefaultChannelBoxBgOpacity}; // 0 .. 100
+    float         channelBoxScale{kDefaultSpeakerListScale};        // speaker list scale range
+    float         channelBoxX{-1.0f};                               // < 0: above the microphone icon
+    float         channelBoxY{-1.0f};
 
     // UI hotkey (deafen toggle) & INI preservation state
     std::uint32_t deafenHotkey{kDefaultDeafenHotkey}; // 0 = none

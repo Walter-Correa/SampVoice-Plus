@@ -224,6 +224,20 @@ void PlaybackEngine::deleteEffect(std::uint32_t streamId, std::uint32_t effectId
     }
 }
 
+std::optional<PlaybackEngine::StreamLabel> PlaybackEngine::streamLabel(std::uint32_t streamId) const {
+    std::shared_ptr<AudioStream> stream;
+    {
+        std::lock_guard lock(mutex_);
+        if (auto it = streams_.find(streamId); it != streams_.end()) {
+            stream = it->second;
+        }
+    }
+    if (!stream) {
+        return std::nullopt;
+    }
+    return StreamLabel{stream->color(), stream->name(), stream->kind() != StreamKind::Global};
+}
+
 void PlaybackEngine::setStreamRadioClicks(std::uint32_t streamId, bool enabled) {
     std::shared_ptr<AudioStream> stream;
     {

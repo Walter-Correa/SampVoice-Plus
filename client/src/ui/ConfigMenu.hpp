@@ -67,6 +67,10 @@ public:
     [[nodiscard]] static bool shouldAnimateBrandHeader(const BrandAnimationInputs& in) noexcept;
 
     [[nodiscard]] bool isOpen() const noexcept { return open_; }
+    /// Typing in a menu field or choosing a hotkey: voice keys must not talk meanwhile.
+    [[nodiscard]] bool isTakingKeys() const noexcept {
+        return open_ && (capturingHotkey_ || capturingDeafenHotkey_ || textInputActiveLastFrame_);
+    }
     void               setOpen(bool open) noexcept;
 
     /// Handles WM_KEYDOWN / WM_SYSKEYDOWN / mouse buttons for hotkey toggle & rebinding.
@@ -166,10 +170,14 @@ private:
     bool safetyNetForceSize_{false};
     bool pendingCondRemeasure_{false};
     bool anyPopupOpenLastFrame_{false};
+    bool textInputActiveLastFrame_{false}; // a text field of the menu had keyboard focus
     bool closePopupOnNextFrame_{false};
     bool capturingHotkey_{false};
     bool capturingDeafenHotkey_{false};
     bool deafenHotkeyMenuConflict_{false};
+    int    calResultKind_{0};        // voice detection calibration shown on its button: 1 result, 2 no voice
+    int    calShownResult_{-1};
+    double calResultUntil_{0.0};     // ImGui time until the result stays on the button
     bool nearbyOnlyFilter_{false};
     bool recentFilter_{false};
     int  activeTab_{0};

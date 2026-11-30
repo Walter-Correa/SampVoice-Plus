@@ -34,7 +34,9 @@
 #define PlusAppKey      "Software\Microsoft\Windows\CurrentVersion\Uninstall\" + PlusAppGuid + "_is1"
 
 [Setup]
-AppId={#PlusAppIdSetup}
+; One uninstall entry per GTA folder: the first install keeps the classic AppId, another folder gets
+; the same id plus a short hash of its path (resolved once the folder is chosen).
+AppId={code:GetPlusAppId}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
@@ -45,9 +47,10 @@ AppUpdatesURL={#MyAppURL}
 PrivilegesRequired=admin
 PrivilegesRequiredOverridesAllowed=commandline
 UsePreviousAppDir=no
+UsePreviousLanguage=no
 DefaultDirName={code:GetInitialGtaPath}
 UninstallFilesDir={app}\sampvoice-plus
-UninstallDisplayName={#MyAppName} {#MyAppVersion}{#TestTitleSuffix}
+UninstallDisplayName={code:GetPlusUninstallName}
 UninstallDisplayIcon={uninstallexe}
 SetupIconFile=icon.ico
 OutputDir={#OutputDirPath}
@@ -102,6 +105,7 @@ en.LoaderConflictText=An unknown third-party dinput8.dll was found in this folde
 en.PlusRepairFmt=SampVoice Plus %1 is already installed: files will be verified and repaired.
 en.PlusUpdateFmt=Updating SampVoice Plus from %1 to %2.
 en.PlusUpdateUnknownVerFmt=Updating SampVoice Plus from an earlier version to %1.
+en.PlusDowngradeFmt=SampVoice Plus %1 is installed: the older version %2 will replace it.
 en.LegacyDetectedHeaderFmt=Legacy SampVoice detected: %1
 en.LegacyManualTag=manually installed
 en.LegacyBackupTitle=Back up (recommended)
@@ -133,6 +137,7 @@ en.SampMissingHint=SA-MP was not found in this folder. Install SA-MP first:
 en.ReadyFilesHeader=Files that will be installed in the game folder:
 en.ReadySavedHeader=Will be saved to sampvoice-plus\backup\ before being replaced or removed (restored when SampVoice Plus is uninstalled):
 en.ReadyRemovedHeader=Legacy SampVoice files that will be removed:
+en.ReadyPlusCopiesHeader=SampVoice Plus copies that will be removed (the installed sampvoice.asi replaces them):
 en.ReadySettingsHeader=Settings file that will be created:
 en.ReadyFolderTag=(folder)
 
@@ -151,6 +156,7 @@ id.LoaderConflictText=dinput8.dll pihak ketiga tidak dikenal ditemukan dan tidak
 id.PlusRepairFmt=SampVoice Plus %1 sudah terpasang: berkas akan diperiksa dan diperbaiki.
 id.PlusUpdateFmt=Memperbarui SampVoice Plus dari %1 ke %2.
 id.PlusUpdateUnknownVerFmt=Memperbarui SampVoice Plus dari versi sebelumnya ke %1.
+id.PlusDowngradeFmt=SampVoice Plus %1 terpasang: versi lama %2 akan menggantikannya.
 id.LegacyDetectedHeaderFmt=SampVoice lama terdeteksi: %1
 id.LegacyManualTag=dipasang manual
 id.LegacyBackupTitle=Cadangkan (disarankan)
@@ -182,6 +188,7 @@ id.SampMissingHint=SA-MP tidak ditemukan di folder ini. Instal SA-MP terlebih da
 id.ReadyFilesHeader=File yang akan dipasang di folder game:
 id.ReadySavedHeader=Akan disimpan di sampvoice-plus\backup\ sebelum diganti atau dihapus (dipulihkan saat SampVoice Plus dicopot):
 id.ReadyRemovedHeader=File SampVoice lama yang akan dihapus:
+id.ReadyPlusCopiesHeader=Salinan SampVoice Plus yang akan dihapus (diganti oleh sampvoice.asi yang dipasang):
 id.ReadySettingsHeader=File pengaturan yang akan dibuat:
 id.ReadyFolderTag=(folder)
 
@@ -200,6 +207,7 @@ de.LoaderConflictText=Eine unbekannte dinput8.dll wurde gefunden und kein andere
 de.PlusRepairFmt=SampVoice Plus %1 ist bereits installiert: Dateien werden geprüft und repariert.
 de.PlusUpdateFmt=SampVoice Plus wird von %1 auf %2 aktualisiert.
 de.PlusUpdateUnknownVerFmt=SampVoice Plus wird von einer früheren Version auf %1 aktualisiert.
+de.PlusDowngradeFmt=SampVoice Plus %1 ist installiert: die ältere Version %2 ersetzt sie.
 de.LegacyDetectedHeaderFmt=Altes SampVoice erkannt: %1
 de.LegacyManualTag=manuell installiert
 de.LegacyBackupTitle=Sicherung erstellen (empfohlen)
@@ -231,6 +239,7 @@ de.SampMissingHint=SA-MP wurde in diesem Ordner nicht gefunden. Installiere zuer
 de.ReadyFilesHeader=Dateien, die im Spielordner installiert werden:
 de.ReadySavedHeader=Wird vor dem Ersetzen oder Entfernen in sampvoice-plus\backup\ gesichert (beim Deinstallieren von SampVoice Plus wiederhergestellt):
 de.ReadyRemovedHeader=Dateien des alten SampVoice, die entfernt werden:
+de.ReadyPlusCopiesHeader=SampVoice-Plus-Kopien, die entfernt werden (die installierte sampvoice.asi ersetzt sie):
 de.ReadySettingsHeader=Einstellungsdatei, die erstellt wird:
 de.ReadyFolderTag=(Ordner)
 
@@ -249,6 +258,7 @@ es.LoaderConflictText=Se encontró un dinput8.dll de terceros desconocido sin ot
 es.PlusRepairFmt=SampVoice Plus %1 ya está instalado: los archivos se verificarán y repararán.
 es.PlusUpdateFmt=Actualizando SampVoice Plus de %1 a %2.
 es.PlusUpdateUnknownVerFmt=Actualizando SampVoice Plus de una versión anterior a %1.
+es.PlusDowngradeFmt=SampVoice Plus %1 está instalado: la versión anterior %2 lo reemplazará.
 es.LegacyDetectedHeaderFmt=SampVoice antiguo encontrado: %1
 es.LegacyManualTag=instalado manualmente
 es.LegacyBackupTitle=Hacer copia de seguridad (recomendado)
@@ -280,6 +290,7 @@ es.SampMissingHint=SA-MP no se encontró en esta carpeta. Instala SA-MP primero:
 es.ReadyFilesHeader=Archivos que se instalarán en la carpeta del juego:
 es.ReadySavedHeader=Se guardarán en sampvoice-plus\backup\ antes de reemplazarse o eliminarse (se restauran al desinstalar SampVoice Plus):
 es.ReadyRemovedHeader=Archivos de SampVoice antiguo que se eliminarán:
+es.ReadyPlusCopiesHeader=Copias de SampVoice Plus que se eliminarán (las reemplaza el sampvoice.asi instalado):
 es.ReadySettingsHeader=Archivo de configuración que se creará:
 es.ReadyFolderTag=(carpeta)
 
@@ -298,6 +309,7 @@ fr.LoaderConflictText=Un fichier dinput8.dll tiers inconnu est présent sans aut
 fr.PlusRepairFmt=SampVoice Plus %1 est déjà installé : les fichiers seront vérifiés et réparés.
 fr.PlusUpdateFmt=Mise à jour de SampVoice Plus de %1 vers %2.
 fr.PlusUpdateUnknownVerFmt=Mise à jour de SampVoice Plus d'une version antérieure vers %1.
+fr.PlusDowngradeFmt=SampVoice Plus %1 est installé : l'ancienne version %2 va le remplacer.
 fr.LegacyDetectedHeaderFmt=Ancien SampVoice détecté : %1
 fr.LegacyManualTag=installé manuellement
 fr.LegacyBackupTitle=Sauvegarder (recommandé)
@@ -329,6 +341,7 @@ fr.SampMissingHint=SA-MP est introuvable dans ce dossier. Installez d'abord SA-M
 fr.ReadyFilesHeader=Fichiers qui seront installés dans le dossier du jeu :
 fr.ReadySavedHeader=Seront sauvegardés dans sampvoice-plus\backup\ avant d'être remplacés ou supprimés (restaurés à la désinstallation de SampVoice Plus) :
 fr.ReadyRemovedHeader=Fichiers de l'ancien SampVoice qui seront supprimés :
+fr.ReadyPlusCopiesHeader=Copies de SampVoice Plus qui seront supprimées (le sampvoice.asi installé les remplace) :
 fr.ReadySettingsHeader=Fichier de configuration qui sera créé :
 fr.ReadyFolderTag=(dossier)
 
@@ -347,6 +360,7 @@ it.LoaderConflictText=Trovato dinput8.dll sconosciuto di terze parti senza altri
 it.PlusRepairFmt=SampVoice Plus %1 è già installato: i file verranno verificati e riparati.
 it.PlusUpdateFmt=Aggiornamento di SampVoice Plus da %1 a %2.
 it.PlusUpdateUnknownVerFmt=Aggiornamento di SampVoice Plus da una versione precedente a %1.
+it.PlusDowngradeFmt=SampVoice Plus %1 è installato: la versione precedente %2 lo sostituirà.
 it.LegacyDetectedHeaderFmt=Vecchio SampVoice rilevato: %1
 it.LegacyManualTag=installato manualmente
 it.LegacyBackupTitle=Esegui backup (consigliato)
@@ -378,6 +392,7 @@ it.SampMissingHint=SA-MP non è stato trovato in questa cartella. Installa prima
 it.ReadyFilesHeader=File che verranno installati nella cartella del gioco:
 it.ReadySavedHeader=Verranno salvati in sampvoice-plus\backup\ prima di essere sostituiti o rimossi (ripristinati quando SampVoice Plus viene disinstallato):
 it.ReadyRemovedHeader=File del vecchio SampVoice che verranno rimossi:
+it.ReadyPlusCopiesHeader=Copie di SampVoice Plus che verranno rimosse (le sostituisce il sampvoice.asi installato):
 it.ReadySettingsHeader=File di impostazioni che verrà creato:
 it.ReadyFolderTag=(cartella)
 
@@ -396,6 +411,7 @@ hu.LoaderConflictText=Ismeretlen külső dinput8.dll található a mappában má
 hu.PlusRepairFmt=A SampVoice Plus %1 már telepítve van: a fájlok ellenőrzése és javítása történik.
 hu.PlusUpdateFmt=SampVoice Plus frissítése: %1 -> %2.
 hu.PlusUpdateUnknownVerFmt=SampVoice Plus frissítése egy korábbi verzióról erre: %1.
+hu.PlusDowngradeFmt=A SampVoice Plus %1 telepítve van: a régebbi %2 verzió váltja fel.
 hu.LegacyDetectedHeaderFmt=Régi SampVoice észlelve: %1
 hu.LegacyManualTag=kézzel telepítve
 hu.LegacyBackupTitle=Biztonsági mentés készítése (ajánlott)
@@ -427,6 +443,7 @@ hu.SampMissingHint=Ebben a mappában nem található SA-MP. Előbb telepítsd az
 hu.ReadyFilesHeader=A játék mappájába telepítendő fájlok:
 hu.ReadySavedHeader=Csere vagy törlés előtt ide lesznek mentve: sampvoice-plus\backup\ (a SampVoice Plus eltávolításakor visszaállnak):
 hu.ReadyRemovedHeader=Törlendő régi SampVoice fájlok:
+hu.ReadyPlusCopiesHeader=Törlendő SampVoice Plus másolatok (a telepített sampvoice.asi váltja fel őket):
 hu.ReadySettingsHeader=Létrehozandó beállításfájl:
 hu.ReadyFolderTag=(mappa)
 
@@ -445,6 +462,7 @@ pl.LoaderConflictText=Wykryto nieznany plik dinput8.dll bez innego loadera ASI. 
 pl.PlusRepairFmt=SampVoice Plus %1 jest już zainstalowany: pliki zostaną zweryfikowane i naprawione.
 pl.PlusUpdateFmt=Aktualizacja SampVoice Plus z %1 do %2.
 pl.PlusUpdateUnknownVerFmt=Aktualizacja SampVoice Plus ze starszej wersji do %1.
+pl.PlusDowngradeFmt=Zainstalowano SampVoice Plus %1: zastąpi go starsza wersja %2.
 pl.LegacyDetectedHeaderFmt=Wykryto stary SampVoice: %1
 pl.LegacyManualTag=zainstalowany ręcznie
 pl.LegacyBackupTitle=Utwórz kopię zapasową (zalecane)
@@ -476,6 +494,7 @@ pl.SampMissingHint=Nie znaleziono SA-MP w tym folderze. Najpierw zainstaluj SA-M
 pl.ReadyFilesHeader=Pliki, które zostaną zainstalowane w folderze gry:
 pl.ReadySavedHeader=Zostaną zapisane w sampvoice-plus\backup\ przed zastąpieniem lub usunięciem (przywracane po odinstalowaniu SampVoice Plus):
 pl.ReadyRemovedHeader=Pliki starego SampVoice, które zostaną usunięte:
+pl.ReadyPlusCopiesHeader=Kopie SampVoice Plus, które zostaną usunięte (zastąpi je zainstalowany sampvoice.asi):
 pl.ReadySettingsHeader=Plik ustawień, który zostanie utworzony:
 pl.ReadyFolderTag=(folder)
 
@@ -494,6 +513,7 @@ pt.LoaderConflictText=Um dinput8.dll desconhecido de terceiros foi encontrado se
 pt.PlusRepairFmt=SampVoice Plus %1 já instalado: os arquivos serão verificados e reparados.
 pt.PlusUpdateFmt=Atualizando SampVoice Plus de %1 para %2.
 pt.PlusUpdateUnknownVerFmt=Atualizando SampVoice Plus de uma versão anterior para %1.
+pt.PlusDowngradeFmt=SampVoice Plus %1 instalado: a versão mais antiga %2 vai substituí-lo.
 pt.LegacyDetectedHeaderFmt=SampVoice antigo encontrado: %1
 pt.LegacyManualTag=instalado manualmente
 pt.LegacyBackupTitle=Fazer backup (recomendado)
@@ -525,6 +545,7 @@ pt.SampMissingHint=O SA-MP não foi encontrado nesta pasta. Instale o SA-MP prim
 pt.ReadyFilesHeader=Arquivos que serão instalados na pasta do jogo:
 pt.ReadySavedHeader=Serão guardados em sampvoice-plus\backup\ antes de serem substituídos ou removidos (restaurados ao desinstalar o SampVoice Plus):
 pt.ReadyRemovedHeader=Arquivos do SampVoice antigo que serão removidos:
+pt.ReadyPlusCopiesHeader=Cópias do SampVoice Plus que serão removidas (o sampvoice.asi instalado as substitui):
 pt.ReadySettingsHeader=Arquivo de configurações que será criado:
 pt.ReadyFolderTag=(pasta)
 
@@ -543,6 +564,7 @@ ro.LoaderConflictText=A fost găsit un dinput8.dll terț necunoscut fără alt A
 ro.PlusRepairFmt=SampVoice Plus %1 este deja instalat: fișierele vor fi verificate și reparate.
 ro.PlusUpdateFmt=Actualizare SampVoice Plus de la %1 la %2.
 ro.PlusUpdateUnknownVerFmt=Actualizare SampVoice Plus de la o versiune anterioară la %1.
+ro.PlusDowngradeFmt=SampVoice Plus %1 este instalat: versiunea mai veche %2 îl va înlocui.
 ro.LegacyDetectedHeaderFmt=SampVoice vechi detectat: %1
 ro.LegacyManualTag=instalat manual
 ro.LegacyBackupTitle=Fă backup (recomandat)
@@ -574,6 +596,7 @@ ro.SampMissingHint=SA-MP nu a fost găsit în acest folder. Instalează mai înt
 ro.ReadyFilesHeader=Fișiere care vor fi instalate în folderul jocului:
 ro.ReadySavedHeader=Vor fi salvate în sampvoice-plus\backup\ înainte de a fi înlocuite sau șterse (restaurate la dezinstalarea SampVoice Plus):
 ro.ReadyRemovedHeader=Fișiere SampVoice vechi care vor fi șterse:
+ro.ReadyPlusCopiesHeader=Copii SampVoice Plus care vor fi șterse (sampvoice.asi instalat le înlocuiește):
 ro.ReadySettingsHeader=Fișier de setări care va fi creat:
 ro.ReadyFolderTag=(folder)
 
@@ -592,6 +615,7 @@ vi.LoaderConflictText=Phát hiện dinput8.dll bên thứ ba không rõ nguồn 
 vi.PlusRepairFmt=SampVoice Plus %1 đã được cài đặt: các tệp sẽ được kiểm tra và sửa chữa.
 vi.PlusUpdateFmt=Đang cập nhật SampVoice Plus từ %1 lên %2.
 vi.PlusUpdateUnknownVerFmt=Đang cập nhật SampVoice Plus từ phiên bản cũ hơn lên %1.
+vi.PlusDowngradeFmt=Đã cài SampVoice Plus %1: phiên bản cũ hơn %2 sẽ thay thế.
 vi.LegacyDetectedHeaderFmt=Phát hiện SampVoice cũ: %1
 vi.LegacyManualTag=cài đặt thủ công
 vi.LegacyBackupTitle=Sao lưu (khuyên dùng)
@@ -623,6 +647,7 @@ vi.SampMissingHint=Không tìm thấy SA-MP trong thư mục này. Hãy cài SA-
 vi.ReadyFilesHeader=Các tệp sẽ được cài vào thư mục game:
 vi.ReadySavedHeader=Sẽ được lưu vào sampvoice-plus\backup\ trước khi bị thay thế hoặc xóa (khôi phục khi gỡ SampVoice Plus):
 vi.ReadyRemovedHeader=Các tệp SampVoice cũ sẽ bị xóa:
+vi.ReadyPlusCopiesHeader=Các bản sao SampVoice Plus sẽ bị xóa (sampvoice.asi được cài sẽ thay thế):
 vi.ReadySettingsHeader=Tệp cài đặt sẽ được tạo:
 vi.ReadyFolderTag=(thư mục)
 
@@ -641,6 +666,7 @@ tr.LoaderConflictText=Başka ASI yükleyici olmadan bilinmeyen üçüncü taraf 
 tr.PlusRepairFmt=SampVoice Plus %1 zaten kurulu: dosyalar doğrulanıp onarılacak.
 tr.PlusUpdateFmt=SampVoice Plus %1 sürümünden %2 sürümüne güncelleniyor.
 tr.PlusUpdateUnknownVerFmt=SampVoice Plus önceki bir sürümden %1 sürümüne güncelleniyor.
+tr.PlusDowngradeFmt=SampVoice Plus %1 kurulu: yerine daha eski %2 sürümü kurulacak.
 tr.LegacyDetectedHeaderFmt=Eski SampVoice bulundu: %1
 tr.LegacyManualTag=elle kurulmuş
 tr.LegacyBackupTitle=Yedekle (önerilen)
@@ -672,6 +698,7 @@ tr.SampMissingHint=Bu klasörde SA-MP bulunamadı. Önce SA-MP'yi kurun:
 tr.ReadyFilesHeader=Oyun klasörüne kurulacak dosyalar:
 tr.ReadySavedHeader=Değiştirilmeden veya silinmeden önce sampvoice-plus\backup\ klasörüne kaydedilecek (SampVoice Plus kaldırılınca geri yüklenir):
 tr.ReadyRemovedHeader=Silinecek eski SampVoice dosyaları:
+tr.ReadyPlusCopiesHeader=Silinecek SampVoice Plus kopyaları (yerlerine kurulan sampvoice.asi geçer):
 tr.ReadySettingsHeader=Oluşturulacak ayar dosyası:
 tr.ReadyFolderTag=(klasör)
 
@@ -690,6 +717,7 @@ bg.LoaderConflictText=Открит е непознат външен dinput8.dll 
 bg.PlusRepairFmt=SampVoice Plus %1 вече е инсталиран: файловете ще бъдат проверени и поправени.
 bg.PlusUpdateFmt=Актуализиране на SampVoice Plus от %1 до %2.
 bg.PlusUpdateUnknownVerFmt=Актуализиране на SampVoice Plus от по-стара версия до %1.
+bg.PlusDowngradeFmt=Инсталиран е SampVoice Plus %1: по-старата версия %2 ще го замени.
 bg.LegacyDetectedHeaderFmt=Открит е стар SampVoice: %1
 bg.LegacyManualTag=ръчно инсталиран
 bg.LegacyBackupTitle=Архивиране (препоръчително)
@@ -721,6 +749,7 @@ bg.SampMissingHint=SA-MP не е намерен в тази папка. Първ
 bg.ReadyFilesHeader=Файлове, които ще бъдат инсталирани в папката на играта:
 bg.ReadySavedHeader=Ще бъдат запазени в sampvoice-plus\backup\ преди замяна или изтриване (възстановяват се при деинсталиране на SampVoice Plus):
 bg.ReadyRemovedHeader=Файлове на стария SampVoice, които ще бъдат изтрити:
+bg.ReadyPlusCopiesHeader=Копия на SampVoice Plus, които ще бъдат изтрити (инсталираният sampvoice.asi ги заменя):
 bg.ReadySettingsHeader=Файл с настройки, който ще бъде създаден:
 bg.ReadyFolderTag=(папка)
 
@@ -739,6 +768,7 @@ ru.LoaderConflictText=Обнаружен сторонний неизвестны
 ru.PlusRepairFmt=SampVoice Plus %1 уже установлен: файлы будут проверены и восстановлены.
 ru.PlusUpdateFmt=Обновление SampVoice Plus с %1 до %2.
 ru.PlusUpdateUnknownVerFmt=Обновление SampVoice Plus с более ранней версии до %1.
+ru.PlusDowngradeFmt=Установлен SampVoice Plus %1: его заменит более старая версия %2.
 ru.LegacyDetectedHeaderFmt=Найден старый SampVoice: %1
 ru.LegacyManualTag=установлен вручную
 ru.LegacyBackupTitle=Сделать резервную копию (рекомендуется)
@@ -770,6 +800,7 @@ ru.SampMissingHint=SA-MP не найден в этой папке. Сначал�
 ru.ReadyFilesHeader=Файлы, которые будут установлены в папку игры:
 ru.ReadySavedHeader=Будут сохранены в sampvoice-plus\backup\ перед заменой или удалением (восстанавливаются при удалении SampVoice Plus):
 ru.ReadyRemovedHeader=Файлы старого SampVoice, которые будут удалены:
+ru.ReadyPlusCopiesHeader=Копии SampVoice Plus, которые будут удалены (их заменит установленный sampvoice.asi):
 ru.ReadySettingsHeader=Файл настроек, который будет создан:
 ru.ReadyFolderTag=(папка)
 
@@ -788,6 +819,7 @@ uk.LoaderConflictText=Знайдено невідомий сторонній din
 uk.PlusRepairFmt=SampVoice Plus %1 вже встановлено: файли буде перевірено та відновлено.
 uk.PlusUpdateFmt=Оновлення SampVoice Plus з %1 до %2.
 uk.PlusUpdateUnknownVerFmt=Оновлення SampVoice Plus з попередньої версії до %1.
+uk.PlusDowngradeFmt=Встановлено SampVoice Plus %1: його замінить старіша версія %2.
 uk.LegacyDetectedHeaderFmt=Знайдено старий SampVoice: %1
 uk.LegacyManualTag=встановлено вручну
 uk.LegacyBackupTitle=Зробити резервну копію (рекомендовано)
@@ -819,6 +851,7 @@ uk.SampMissingHint=SA-MP не знайдено в цій папці. Споча�
 uk.ReadyFilesHeader=Файли, які буде встановлено в папку гри:
 uk.ReadySavedHeader=Буде збережено в sampvoice-plus\backup\ перед заміною або видаленням (відновлюються під час видалення SampVoice Plus):
 uk.ReadyRemovedHeader=Файли старого SampVoice, які буде видалено:
+uk.ReadyPlusCopiesHeader=Копії SampVoice Plus, які буде видалено (їх замінить встановлений sampvoice.asi):
 uk.ReadySettingsHeader=Файл налаштувань, який буде створено:
 uk.ReadyFolderTag=(папка)
 
@@ -1022,6 +1055,8 @@ var
   LegacyDisplayVersion: string;
   InstalledPlusVersion: string;
   DowngradeConfirmedVersion: string;
+  ChosenAppId: string;        // uninstall entry for the chosen folder (set by ValidateSelectedDirectory)
+  ChosenAppIsFolder: Boolean; // that entry is a per-folder one (another folder has the classic entry)
 
 function GetInitialGtaPath(Param: string): string;
 var
@@ -1048,7 +1083,7 @@ end;
 function ExtractExeFromCommand(const Cmd: string): string;
 var
   S: string;
-  QPos, SpacePos: Integer;
+  QPos, ExePos: Integer;
 begin
   S := Trim(Cmd);
   if S = '' then
@@ -1067,9 +1102,10 @@ begin
   end
   else
   begin
-    SpacePos := Pos(' ', S);
-    if (SpacePos > 0) and (Pos('.exe', Lowercase(Copy(S, 1, SpacePos - 1))) > 0) then
-      Result := Copy(S, 1, SpacePos - 1)
+    // Unquoted: the path may contain spaces, so cut right after ".exe" (arguments may follow).
+    ExePos := Pos('.exe', Lowercase(S));
+    if ExePos > 0 then
+      Result := Copy(S, 1, ExePos + 3)
     else
       Result := S;
   end;
@@ -1166,6 +1202,47 @@ var
   DummyUninst, DummyName, DummyVer: string;
 begin
   Result := FindAppInUninstallRegistry('{#LegacyAppKey}', AppDir, False, DummyUninst, DummyName, DummyVer);
+end;
+
+const
+  PlusUninstallRoot = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\';
+
+function PlusFolderAppId(const AppDir: string): string;
+begin
+  Result := '{#PlusAppGuid}.' + Copy(GetSHA256OfUnicodeString(Lowercase(NormalizeDir(AppDir))), 1, 8);
+end;
+
+{ The uninstall entry for AppDir: the one it already has (classic or per-folder), else the classic one
+  when it is free, else a per-folder one, so every GTA folder keeps its own entry. }
+function ResolvePlusAppId(const AppDir: string; var IsFolderId: Boolean): string;
+var
+  U, N, V: string;
+begin
+  IsFolderId := False;
+  Result := '{#PlusAppGuid}';
+  if FindAppInUninstallRegistry(PlusUninstallRoot + '{#PlusAppGuid}_is1', AppDir, True, U, N, V) then
+    Exit;
+  if FindAppInUninstallRegistry(PlusUninstallRoot + PlusFolderAppId(AppDir) + '_is1', AppDir, True, U, N, V) or
+     FindAppInUninstallRegistry(PlusUninstallRoot + '{#PlusAppGuid}_is1', '', True, U, N, V) then
+  begin
+    IsFolderId := True;
+    Result := PlusFolderAppId(AppDir);
+  end;
+end;
+
+function GetPlusAppId(Param: string): string;
+begin
+  if ChosenAppId <> '' then
+    Result := ChosenAppId
+  else
+    Result := '{#PlusAppGuid}';
+end;
+
+function GetPlusUninstallName(Param: string): string;
+begin
+  Result := '{#MyAppName} {#MyAppVersion}{#TestTitleSuffix}';
+  if ChosenAppIsFolder then
+    Result := Result + ' (' + RemoveBackslash(WizardDirValue) + ')';
 end;
 
 function ParseVersionPart(var S: string): Integer;
@@ -1336,38 +1413,17 @@ begin
 end;
 
 function InitializeSetup(): Boolean;
-var
-  UninstPath, DispName, DispVer: string;
-  Cmp: Integer;
 begin
   Result := True;
   DowngradeConfirmedVersion := '';
+  // A newer SampVoice Plus is asked about once the folder is chosen (ValidateSelectedDirectory):
+  // the uninstall entry may belong to another GTA folder.
   if not WizardSilent then
   begin
     if not OfferNewerRelease() then
     begin
       Result := False;
       Exit;
-    end;
-  end;
-  if FindAppInUninstallRegistry('{#PlusAppKey}', '', True, UninstPath, DispName, DispVer) and (DispVer <> '') then
-  begin
-    Cmp := CompareNumericVersions(DispVer, '{#MyAppVersion}');
-    if Cmp > 0 then
-    begin
-      if WizardSilent then
-      begin
-        Log(Format('ERROR: Newer SampVoice Plus (%s) is already installed; silent downgrade to %s aborted.', [DispVer, '{#MyAppVersion}']));
-        Result := False;
-        Exit;
-      end;
-      if MsgBox(FmtMessage(CustomMessage('DowngradePromptFmt'), [DispVer, '{#MyAppVersion}']),
-                mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then
-      begin
-        Result := False;
-        Exit;
-      end;
-      DowngradeConfirmedVersion := NormalizeVersionDisplay(DispVer);
     end;
   end;
 end;
@@ -1593,9 +1649,35 @@ begin
   Result := FileContainsAscii(FilePath, 'Ultimate ASI Loader');
 end;
 
+function FindPlusScriptsAsi(const AppDir: string; var FoundPath: string): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := False;
+  FoundPath := '';
+  if not DirExists(AppDir + '\scripts') then
+    Exit;
+  if FindFirst(AppDir + '\scripts\sampvoice*.asi', FindRec) then
+  begin
+    try
+      repeat
+        if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) and
+           IsPlusClientAsi(AppDir + '\scripts\' + FindRec.Name) then
+        begin
+          FoundPath := AppDir + '\scripts\' + FindRec.Name;
+          Result := True;
+          Exit;
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
 procedure InspectTargetDirectory(const AppDir: string);
 var
-  ManifestPath, ProxyName, CandidatePath, DummyUninst, DummyName, PlusVer: string;
+  ManifestPath, ProxyName, CandidatePath, DummyUninst, DummyName, PlusVer, PlusAsiPath: string;
   UalProxies: array of string;
   I, Cmp: Integer;
   HasManualLegacy: Boolean;
@@ -1603,7 +1685,13 @@ begin
   DetectedSampKnown := IdentifySampBuild(AppDir + '\samp.dll', DetectedSampName);
 
   ManifestPath := AppDir + '\sampvoice-plus\manifest.ini';
-  PrevInstalledUal := IsFileListedInManifest('dinput8.dll', 'Created', ManifestPath);
+  // Our earlier Ultimate ASI Loader counts only while dinput8.dll is still ours (missing, the hash we
+  // recorded, or an Ultimate ASI Loader); a different dinput8.dll put there since is a third-party file.
+  PrevInstalledUal := IsFileListedInManifest('dinput8.dll', 'Created', ManifestPath) and
+                      ((not FileExists(AppDir + '\dinput8.dll')) or
+                       (CompareText(GetSHA256OfFile(AppDir + '\dinput8.dll'),
+                                    GetIniString('Hashes', 'dinput8.dll', '', ManifestPath)) = 0) or
+                       IsUalProxyDll(AppDir + '\dinput8.dll'));
 
   ExistingLoaderDesc := '';
   NeedsInstallUal := False;
@@ -1653,26 +1741,42 @@ begin
     '{#LegacyAppKey}', AppDir, False,
     LegacyUninstallerPath, LegacyDisplayName, LegacyDisplayVersion);
 
+  // bass_fx.dll alone does not count (other audio mods ship it); with a legacy client it is handled too.
   HasManualLegacy := (FileExists(AppDir + '\sampvoice.asi') and
                       not IsPlusClientAsi(AppDir + '\sampvoice.asi')) or
                      HasLegacyScriptsAsi(AppDir) or
-                     DirExists(AppDir + '\sampvoice') or
-                     FileExists(AppDir + '\bass_fx.dll');
+                     DirExists(AppDir + '\sampvoice');
 
   HasLegacyClient := LegacyRegistryFound or HasManualLegacy;
   HasLegacyConfig := DirExists(GetLegacyConfigDir);
 
   InstalledPlusVersion := '';
-  if FindAppInUninstallRegistry('{#PlusAppKey}', AppDir, True, DummyUninst, DummyName, PlusVer) and (PlusVer <> '') then
+  PlusVer := '';
+  if not FindAppInUninstallRegistry('{#PlusAppKey}', AppDir, True, DummyUninst, DummyName, PlusVer) then
+    if not FindAppInUninstallRegistry(PlusUninstallRoot + PlusFolderAppId(AppDir) + '_is1', AppDir, True,
+                                      DummyUninst, DummyName, PlusVer) then
+      PlusVer := '';
+  if PlusVer <> '' then
     InstalledPlusVersion := NormalizeVersionDisplay(PlusVer)
-  else if FileExists(ManifestPath) and IsPlusClientAsi(AppDir + '\sampvoice.asi') then
+  else
   begin
-    if GetVersionNumbersString(AppDir + '\sampvoice.asi', PlusVer) and (PlusVer <> '') then
-      InstalledPlusVersion := NormalizeVersionDisplay(PlusVer)
-    else
+    // Installed by this setup (manifest) or copied by hand: the root sampvoice.asi or one in scripts\.
+    PlusAsiPath := '';
+    if IsPlusClientAsi(AppDir + '\sampvoice.asi') then
+      PlusAsiPath := AppDir + '\sampvoice.asi'
+    else if FindPlusScriptsAsi(AppDir, CandidatePath) then
+      PlusAsiPath := CandidatePath;
+    if PlusAsiPath <> '' then
     begin
-      InstalledPlusVersion := '0.0.0';
-      Log('SV+ Installed Plus version unknown (no VERSIONINFO); treating as update');
+      if not FileExists(ManifestPath) then
+        Log('SV+ Manually installed SampVoice Plus detected: ' + PlusAsiPath);
+      if GetVersionNumbersString(PlusAsiPath, PlusVer) and (PlusVer <> '') then
+        InstalledPlusVersion := NormalizeVersionDisplay(PlusVer)
+      else
+      begin
+        InstalledPlusVersion := '0.0.0';
+        Log('SV+ Installed Plus version unknown (no VERSIONINFO); treating as update');
+      end;
     end;
   end;
 
@@ -1959,6 +2063,11 @@ begin
       else
         PlusStatusLabel.Caption := FmtMessage(CustomMessage('PlusUpdateFmt'), [InstalledPlusVersion, '{#MyAppVersion}']);
       PlusStatusLabel.Visible := True;
+    end
+    else
+    begin
+      PlusStatusLabel.Caption := FmtMessage(CustomMessage('PlusDowngradeFmt'), [InstalledPlusVersion, '{#MyAppVersion}']);
+      PlusStatusLabel.Visible := True;
     end;
   end;
 
@@ -2194,6 +2303,9 @@ begin
     end;
   end;
 
+  ChosenAppId := ResolvePlusAppId(AppDir, ChosenAppIsFolder);
+  if ChosenAppIsFolder then
+    Log('SV+ Uninstall entry for this folder: ' + ChosenAppId + '_is1 (another GTA folder has the main entry)');
   Result := True;
 end;
 
@@ -2308,7 +2420,7 @@ begin
   end;
 end;
 
-// SampVoice Plus copies left in scripts\ (manual installs): always moved to the backup.
+// SampVoice Plus copies left in scripts\ (manual installs): deleted, the installed sampvoice.asi replaces them.
 function ListPlusScriptsAsi(const AppDir, Space, NewLine: string): string;
 var
   FindRec: TFindRec;
@@ -2330,7 +2442,7 @@ end;
 
 function BuildReadyFileList(const Space, NewLine: string): string;
 var
-  AppDir, Saved, Removed, Legacy, IniPath: string;
+  AppDir, Saved, Removed, Legacy, IniPath, PlusCopies: string;
   RemoveMode: Boolean;
 begin
   AppDir := RemoveBackslash(WizardDirValue);
@@ -2346,8 +2458,9 @@ begin
     Space + 'sampvoice-plus\manifest.ini' + NewLine +
     Space + 'sampvoice-plus\THIRD-PARTY-NOTICES.txt' + NewLine;
 
-  Saved := ListPlusScriptsAsi(AppDir, Space, NewLine);
+  Saved := '';
   Removed := '';
+  PlusCopies := ListPlusScriptsAsi(AppDir, Space, NewLine);
   if HasLegacyClient then
   begin
     Legacy := ListLegacyItems(AppDir, Space, NewLine);
@@ -2361,6 +2474,8 @@ begin
     Result := Result + NewLine + CustomMessage('ReadySavedHeader') + NewLine + Saved;
   if Removed <> '' then
     Result := Result + NewLine + CustomMessage('ReadyRemovedHeader') + NewLine + Removed;
+  if PlusCopies <> '' then
+    Result := Result + NewLine + CustomMessage('ReadyPlusCopiesHeader') + NewLine + PlusCopies;
 
   IniPath := ExpandConstant('{userdocs}\GTA San Andreas User Files\SAMP\sampvoice\sampvoice.ini');
   if not FileExists(IniPath) then
@@ -2397,7 +2512,9 @@ begin
         S := S + FmtMessage(CustomMessage('SummaryPlusUpdateUnknownVerFmt'), ['{#MyAppVersion}']) + NewLine
       else
         S := S + FmtMessage(CustomMessage('SummaryPlusUpdateFmt'), [InstalledPlusVersion, '{#MyAppVersion}']) + NewLine;
-    end;
+    end
+    else
+      S := S + FmtMessage(CustomMessage('PlusDowngradeFmt'), [InstalledPlusVersion, '{#MyAppVersion}']) + NewLine;
   end;
 
   if HasLegacyClient then
@@ -2442,7 +2559,7 @@ begin
         SrcFile := RootDir + '\' + RelPath;
         DstFile := BackupDir + '\removed\' + RelPath;
         ForceDirectories(ExtractFileDir(DstFile));
-        if FileExists(DstFile) or CopyFile(SrcFile, DstFile, False) then
+        if CopyFile(SrcFile, DstFile, False) or FileExists(DstFile) then
         begin
           if not IsFileListedInManifest(RelPath, 'Removed', ManifestPath) then
           begin
@@ -2590,6 +2707,28 @@ begin
   end;
 end;
 
+// Legacy sampvoice.asi installed over an earlier SampVoice Plus (the manifest already lists the file):
+// save this one as the copy uninstall restores, replacing an older saved copy.
+procedure BackupLegacyAsiOverPlus(const AppDir, BackupDir, ManifestPath: string; var ReplacedIdx: Integer);
+var
+  DstBackup: string;
+begin
+  DstBackup := BackupDir + '\replaced\sampvoice.asi';
+  ForceDirectories(ExtractFileDir(DstBackup));
+  if not CopyFile(AppDir + '\sampvoice.asi', DstBackup, False) then
+  begin
+    Log('WARN: Could not back up the legacy sampvoice.asi installed over SampVoice Plus');
+    Exit;
+  end;
+  if not IsFileListedInManifest('sampvoice.asi', 'Replaced', ManifestPath) then
+  begin
+    SetIniString('Replaced', Format('File%d', [ReplacedIdx]), 'sampvoice.asi', ManifestPath);
+    ReplacedIdx := ReplacedIdx + 1;
+    SetIniInt('Counts', 'Replaced', ReplacedIdx, ManifestPath);
+  end;
+  Log('SV+ Legacy sampvoice.asi installed over SampVoice Plus saved for uninstall restore');
+end;
+
 procedure BackupLegacyFileToRemoved(const AppDir, RelPath, BackupDir, ManifestPath: string;
   var RemovedIdx: Integer; const DeleteOriginal: Boolean);
 var
@@ -2600,7 +2739,7 @@ begin
     Exit;
   DstFile := BackupDir + '\removed\' + RelPath;
   ForceDirectories(ExtractFileDir(DstFile));
-  if FileExists(DstFile) or CopyFile(SrcFile, DstFile, False) then
+  if CopyFile(SrcFile, DstFile, False) or FileExists(DstFile) then
   begin
     if not IsFileListedInManifest(RelPath, 'Removed', ManifestPath) then
     begin
@@ -2630,6 +2769,35 @@ begin
           RelPath := 'scripts\' + FindRec.Name;
           if IsPlusClientAsi(AppDir + '\' + RelPath) = MatchPlus then
             BackupLegacyFileToRemoved(AppDir, RelPath, BackupDir, ManifestPath, RemovedIdx, DeleteOriginal);
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+procedure DeletePlusScriptsAsi(const AppDir: string);
+var
+  FindRec: TFindRec;
+  FullPath: string;
+begin
+  if not DirExists(AppDir + '\scripts') then
+    Exit;
+  if FindFirst(AppDir + '\scripts\sampvoice*.asi', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
+        begin
+          FullPath := AppDir + '\scripts\' + FindRec.Name;
+          if IsPlusClientAsi(FullPath) then
+          begin
+            if DeleteFile(FullPath) then
+              Log('SV+ Removed hand-copied SampVoice Plus: ' + FullPath)
+            else
+              Log('WARN: Could not remove hand-copied SampVoice Plus: ' + FullPath);
+          end;
         end;
       until not FindNext(FindRec);
     finally
@@ -2719,7 +2887,11 @@ begin
       if FileExists(AppDir + '\sampvoice.asi') and
          not IsPlusClientAsi(AppDir + '\sampvoice.asi') then
       begin
-        RecordOrBackupInstalledFile(AppDir, 'sampvoice.asi', BackupDir, ManifestPath, CreatedIdx, ReplacedIdx);
+        if IsFileListedInManifest('sampvoice.asi', 'Created', ManifestPath) or
+           IsFileListedInManifest('sampvoice.asi', 'Replaced', ManifestPath) then
+          BackupLegacyAsiOverPlus(AppDir, BackupDir, ManifestPath, ReplacedIdx)
+        else
+          RecordOrBackupInstalledFile(AppDir, 'sampvoice.asi', BackupDir, ManifestPath, CreatedIdx, ReplacedIdx);
       end;
       BackupLegacyFileToRemoved(AppDir, 'bass_fx.dll', BackupDir, ManifestPath, RemovedIdx, False);
       BackupScriptsAsiFiltered(AppDir, BackupDir, ManifestPath, RemovedIdx, False, False);
@@ -2795,9 +2967,17 @@ begin
     end;
   end;
 
-  // Migrate any manual SampVoice Plus ASI in scripts\ so only the root sampvoice.asi remains active,
-  // while preserving a restorable backup under [Removed] for clean uninstall rollback.
-  BackupScriptsAsiFiltered(AppDir, BackupDir, ManifestPath, RemovedIdx, True, True);
+  // SampVoice Plus copied by hand is not restored on uninstall: copies in scripts\ are deleted (only the
+  // root sampvoice.asi stays active) and a root copy is adopted as Created, so uninstalling removes it.
+  DeletePlusScriptsAsi(AppDir);
+  if IsPlusClientAsi(AppDir + '\sampvoice.asi') and
+     not IsFileListedInManifest('sampvoice.asi', 'Created', ManifestPath) and
+     not IsFileListedInManifest('sampvoice.asi', 'Replaced', ManifestPath) then
+  begin
+    SetIniString('Created', Format('File%d', [CreatedIdx]), 'sampvoice.asi', ManifestPath);
+    CreatedIdx := CreatedIdx + 1;
+    Log('SV+ Hand-copied SampVoice Plus sampvoice.asi adopted: uninstalling removes it');
+  end;
 
   RecordOrBackupInstalledFile(AppDir, 'sampvoice.asi', BackupDir, ManifestPath, CreatedIdx, ReplacedIdx);
   RecordOrBackupInstalledFile(AppDir, 'sampvoice-plus\THIRD-PARTY-NOTICES.txt', BackupDir, ManifestPath, CreatedIdx, ReplacedIdx);
@@ -2874,7 +3054,14 @@ begin
   BackupDir := PlusDir + '\backup';
   ManifestPath := PlusDir + '\manifest.ini';
   if not FileExists(ManifestPath) then
+  begin
+    // Records lost (folder cleaned by hand): still remove the files that are certainly ours.
+    Log('WARN: manifest.ini missing; removing only the SampVoice Plus files that can be identified');
+    if IsPlusClientAsi(AppDir + '\sampvoice.asi') then
+      DeleteFile(AppDir + '\sampvoice.asi');
+    DeleteFile(PlusDir + '\THIRD-PARTY-NOTICES.txt');
     Exit;
+  end;
 
   RestoreFailed := False;
   LegacyMode := GetIniString('Legacy', 'Mode', 'backup', ManifestPath);
@@ -2888,11 +3075,38 @@ begin
     TargetPath := AppDir + '\' + RelPath;
     if FileExists(TargetPath) then
     begin
-      if MatchesExpectedHash(TargetPath, RelPath, ManifestPath) then
+      if MatchesExpectedHash(TargetPath, RelPath, ManifestPath) or IsPlusClientAsi(TargetPath) then
       begin
         if not DeleteFile(TargetPath) then
         begin
           Log('ERROR: Failed to delete created file during uninstall: ' + TargetPath);
+          RestoreFailed := True;
+        end;
+      end
+      else if not UninstallSilent then
+        MsgBox(FmtMessage(CustomMessage('UninstallKeepChangedWarn'), [RelPath]), mbInformation, MB_OK);
+    end;
+  end;
+
+  // 1b. Replaced files that are not restored below: a SampVoice Plus copied by hand (saved by
+  // 1.0.0-1.7.x setups; uninstalling removes SampVoice Plus), a missing backup, or a legacy client
+  // the player chose to remove. Ours is deleted like a created file.
+  Count := GetIniInt('Counts', 'Replaced', 0, 0, 100000, ManifestPath);
+  for I := 0 to Count - 1 do
+  begin
+    RelPath := GetIniString('Replaced', Format('File%d', [I]), '', ManifestPath);
+    if RelPath = '' then Continue;
+    SrcPath := BackupDir + '\replaced\' + RelPath;
+    if FileExists(SrcPath) and not IsPlusClientAsi(SrcPath) and (CompareText(LegacyMode, 'removed') <> 0) then
+      Continue; // restored in step 2
+    TargetPath := AppDir + '\' + RelPath;
+    if FileExists(TargetPath) then
+    begin
+      if MatchesExpectedHash(TargetPath, RelPath, ManifestPath) or IsPlusClientAsi(TargetPath) then
+      begin
+        if not DeleteFile(TargetPath) then
+        begin
+          Log('ERROR: Failed to delete installed file during uninstall: ' + TargetPath);
           RestoreFailed := True;
         end;
       end
@@ -2911,9 +3125,11 @@ begin
       if RelPath = '' then Continue;
       TargetPath := AppDir + '\' + RelPath;
       SrcPath := BackupDir + '\replaced\' + RelPath;
+      if FileExists(SrcPath) and IsPlusClientAsi(SrcPath) then Continue;
       if FileExists(SrcPath) then
       begin
-        if (not FileExists(TargetPath)) or MatchesExpectedHash(TargetPath, RelPath, ManifestPath) then
+        if (not FileExists(TargetPath)) or MatchesExpectedHash(TargetPath, RelPath, ManifestPath) or
+           IsPlusClientAsi(TargetPath) then
         begin
           ForceDirectories(ExtractFileDir(TargetPath));
           if not CopyFile(SrcPath, TargetPath, False) then
@@ -2935,6 +3151,7 @@ begin
       if RelPath = '' then Continue;
       TargetPath := AppDir + '\' + RelPath;
       SrcPath := BackupDir + '\removed\' + RelPath;
+      if FileExists(SrcPath) and IsPlusClientAsi(SrcPath) then Continue; // hand-copied Plus: not restored
       if FileExists(SrcPath) then
       begin
         ForceDirectories(ExtractFileDir(TargetPath));

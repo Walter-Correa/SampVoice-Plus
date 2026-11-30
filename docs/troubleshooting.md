@@ -14,6 +14,7 @@ Press **`F11`** (or your custom menu key) in-game and check the color-coded **`S
 | **Connecting…** | Light gray | Game client just joined; waiting for the voice handshake. |
 | **Not connected: this server does not have SampVoice** | Red | No SampVoice server plugin/component responded. On servers you own, confirm `components/sampvoice.dll` (`.so`) on open.mp or `plugins sampvoice` on SA-MP is loaded. |
 | **Not connected: voice port `<port>` is blocked** | Red | The game connection reached the server, but UDP audio packets to `<port>` could not get through. Open **UDP** port `<port>` in your server firewall/router and configure a fixed `sampvoice.port` (see Section 2). |
+| **Connection to the server lost: reconnecting…** | Yellow | SA-MP lost the connection to the server (server shut down or restarting, or your network dropped) and is reconnecting; voice comes back with it. Nothing to fix in the voice settings (`1.8.0+`). |
 | **Connected, but microphone is disabled** | Yellow | You can **hear** others, but **Enable microphone** is unchecked under `F11` → Microphone. |
 | **Connected, but no microphone is enabled or available** | Yellow | You can **hear** others, but Windows denied mic access or no capture device is ready (`F11` → Microphone → **Refresh devices**). |
 | **Connected, but muted by the server** | Yellow | A server script muted your microphone (`SvMutePlayerEnable`). |
@@ -106,7 +107,7 @@ See the **[Server Configuration Reference](getting-started.md#server-configurati
 
 ## 4. Keys, Talk Modes & Android `B` Key
 
-* **Push-to-Talk vs Toggle:** Switch under **`F11` → Microphone → Talk mode**. Toggle resets automatically on disconnect and, since `1.5.0`, whenever you open chat, a dialog, or the pause menu, or alt-tab.
+* **Push-to-Talk vs Toggle:** Switch under **`F11` → Microphone → Talk mode**. Toggle resets automatically on disconnect and when you open the pause menu or alt-tab / minimize (since `1.8.0` chat, dialogs and `F11` keep it on; `1.5.0`–`1.7.x` reset it there too).
 * **Voice Detection (`1.6.0+`):**
   * *It is grayed out:* the server has not allowed voice detection for you (servers grant it per player with `SvSetPlayerTalkModes`); push-to-talk is used meanwhile and your choice is kept.
   * *Which key does what on this server?* **`F11` → Microphone → Your voice keys on this server** shows each key the server gave you and, after you use it, every channel it opened (one row per channel).
@@ -114,7 +115,7 @@ See the **[Server Configuration Reference](getting-started.md#server-configurati
   * *The key I want is not in the list:* the list shows only keys that have already opened a channel on this server; press the key once (push-to-talk) and it shows up with its channels. Since `1.7.0` this is remembered per server (`[voice_key_channels]`), so it is needed only the first time. Each server keeps its own choice.
   * *Noise, music or game sound opens the microphone:* lower the sensitivity, keep `Noise suppression` on, and use headphones.
   * *The key stays held after I stop talking:* that is expected: voice detection releases it `3 s` after your last word, so short pauses do not cut you off (`1.7.0+`). Use push-to-talk for an instant release.
-  * *Nothing is transmitted although "Voice detected" shows:* the chosen key may not open the channel you expect; its channels are listed beside it, so pick another key from the list. Voice detection is paused while chat, a dialog or the pause menu is open (since `1.7.0` it keeps working with `F11` open, so you can test it there).
+  * *Nothing is transmitted although "Voice detected" shows:* the chosen key may not open the channel you expect; its channels are listed beside it, so pick another key from the list. Voice detection pauses only while the game is paused (pause menu) or minimized; since `1.8.0` it keeps working with chat or a dialog open, and since `1.7.0` with `F11` open, so you can test it there.
   * The client log shows `Microphone transmission started (mode=voice, trigger=voice)` and key transitions with `reason=voice_detection`.
 * **"Toggle" Is Grayed Out / Disabled:** The server has not allowed toggle for you: since `1.6.0` servers grant toggle and voice detection per player with `SvSetPlayerTalkModes` (push-to-talk only by default; older Plus servers used `sampvoice.allow_toggle_mode`). Your saved preference in `sampvoice.ini` is **not** modified and returns automatically where it is allowed. *(Android launchers built on the SampVoice Plus SDK follow the same permission; legacy `v11` Android launchers and older clients cannot be restricted by it, so server scripts can cap forgotten holds with `OnPlayerActivationKeyPress` + timed `SvMutePlayerEnable`.)*
 * **Menu Hotkey Conflict:** If the server binds `F11` (`0x7A`), SampVoice Plus ignores that key for transmission and shows a conflict banner so you can rebind your menu hotkey under **`F11` → General**.

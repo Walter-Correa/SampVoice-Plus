@@ -187,6 +187,10 @@ public:
     // Talk modes (protocol::kTalkMode*): push-to-talk always; toggle and voice detection only when granted
     bool SvSetPlayerTalkModes(uint16_t playerId, uint32_t modes);
     int32_t SvGetPlayerTalkModes(uint16_t playerId) const;
+    // Longest continuous transmission (any voice key held) before a timed mute (keys released
+    // when releaseKeys); 0 turns the cap off. Reset when the player leaves.
+    bool SvSetPlayerMaxTalkTime(uint16_t playerId, uint32_t maxMs, uint32_t muteMs, bool releaseKeys);
+    uint32_t SvGetPlayerMaxTalkTime(uint16_t playerId) const;
     bool SvStreamSetName(uint32_t streamId, const std::string& name);
     bool SvStreamSetColor(uint32_t streamId, uint32_t color);
     bool SvStreamGetName(uint32_t streamId, std::string& outName) const;
@@ -406,6 +410,11 @@ private:
     void TrackTimedMute(uint16_t playerId);
     void UntrackTimedMute(uint16_t playerId);
     void ProcessExpiredMutes(std::chrono::steady_clock::time_point now);
+    void ProcessTalkTimeCaps(std::chrono::steady_clock::time_point now);
+    [[nodiscard]] bool ClientSupportsVoiceLimits(uint16_t playerId) const;
+    void SendTalkLimit(uint16_t playerId);
+    void SendMuteInfo(uint16_t playerId, uint32_t remainingMs);
+    void SendKeyBindings(uint16_t playerId);
     void DispatchControlEvent(const IncomingControlEvent& queuedEv);
     void EnqueueSyntheticControlEvent(IncomingControlEvent& ev);
     void ReportControlQueueDropIfDue(std::chrono::steady_clock::time_point now, bool droppedNow);
@@ -438,6 +447,7 @@ private:
     void SyncPlayerVoiceStateIfChanged(uint16_t subjectId, uint16_t skipPlayerId = protocol::kInvalidPlayerId);
 
     [[nodiscard]] bool ClientSupportsVoiceEffects(uint16_t playerId) const noexcept;
+    [[nodiscard]] bool ClientSupportsKeyBindings(uint16_t playerId) const noexcept;
     [[nodiscard]] static uint8_t ComputePlayerChoiceEffect(const PlayerVoiceSlot& slot) noexcept;
     void ApplyCurrentVoiceEffect(uint16_t playerId, uint8_t effect, const char* origin);
     void SendVoiceEffectState(uint16_t playerId);
@@ -532,6 +542,12 @@ private:
     std::array<std::vector<uint32_t>, kMaxPlayers> boundSpeakerStreams_{};
     std::array<std::array<uint64_t, 4>, kMaxPlayers> boundHeldKeys_{};
     std::array<std::chrono::steady_clock::time_point, kMaxPlayers> lastBindLimitWarnAt_{};
+    // SvSetPlayerMaxTalkTime (main thread only).
+    std::array<uint32_t, kMaxPlayers>                              maxTalkMs_{};
+    std::array<uint32_t, kMaxPlayers>                              maxTalkMuteMs_{};
+    std::array<bool, kMaxPlayers>                                  maxTalkReleaseKeys_{};
+    std::array<std::chrono::steady_clock::time_point, kMaxPlayers> talkStartAt_{};
+    std::vector<uint16_t>                                          talkCappedPlayers_{};
 
     std::unique_ptr<WorkerVoiceCounters[]> workerVoiceCounters_{};
     std::size_t workerStatBlockCount_{0};

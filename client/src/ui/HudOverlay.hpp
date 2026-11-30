@@ -31,6 +31,7 @@ public:
 
     void requestResetMicroPosition() noexcept { forceResetMicroPos_ = true; }
     void requestResetSpeakerListPosition() noexcept { forceResetSpeakerListPos_ = true; }
+    void requestResetChannelBoxPosition() noexcept { forceResetChannelBoxPos_ = true; }
 
     /// Computes SA-MP nametag vertical offset `hSamp` from RsGlobal screen width and `sa-mp.cfg` `fontsize`.
     [[nodiscard]] static float computeSampNametagHeight(int screenWidthPx, int saMpFontSize) noexcept;
@@ -103,6 +104,11 @@ private:
                                const UiTextures& textures,
                                const std::vector<audio::ActiveSpeakerInfo>& speakers);
 
+    // While you talk, the channels you are heard on, above the microphone icon (or where you dragged it).
+    void renderChannelBox(config::ClientConfig& cfg, const Localization& loc, bool menuOpen, bool& dirty);
+    // Once per session, a short notice that a newer SampVoice Plus exists (F11 has the buttons).
+    void renderUpdateNotice(const config::ClientConfig& cfg, const Localization& loc, bool menuOpen);
+
     std::filesystem::path          saMpCfgPath_{};
     bool                           hasCfgMtime_{false};
     std::filesystem::file_time_type lastCfgMtime_{};
@@ -112,10 +118,22 @@ private:
 
     bool forceResetMicroPos_{false};
     bool forceResetSpeakerListPos_{false};
+    bool forceResetChannelBoxPos_{false};
+    bool draggingChannelBox_{false};
+    float channelBoxW_{0.0f};
+    float channelBoxH_{0.0f};
+    float microIconMinX_{0.0f};             // microphone icon rect drawn this frame (anchors the channel box)
+    float microIconMinY_{0.0f};
+    float microIconMaxX_{0.0f};
+    float microIconMaxY_{0.0f};
+    int   microIconFrame_{-1};
+    std::chrono::steady_clock::time_point talkCapStart_{}; // talking since (talk time cap ring)
     bool prevMenuOpen_{false};
     bool draggingMicro_{false};
     bool draggingSpeakerList_{false};
     bool txPersistenceActive_{false};
+    bool updateNoticeDone_{false};
+    std::chrono::steady_clock::time_point updateNoticeStart_{};
     std::chrono::steady_clock::time_point lastLocalTxTime_{};
 };
 

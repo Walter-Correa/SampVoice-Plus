@@ -241,6 +241,11 @@ typedef struct svp_config_t {
     uint8_t  voice_activation_key; /* Virtual-Key that SVP_TALK_MODE_VOICE holds when the server registered it;
                                       0 (default) = none chosen: voice detection waits. Keep one choice
                                       per server (Since 1.6.0; 1.6.0 held the first registered key on 0) */
+    int32_t  voice_activation_hold_ms; /* 1000..5000 (default 3000): how long SVP_TALK_MODE_VOICE keeps the key
+                                      after the last word (Since 1.8.0) */
+    int32_t  ptt_release_delay_ms; /* 0..1000 (default 500): a key let go keeps transmitting this long so the
+                                      last syllable is not cut (push-to-talk and touch keys in voice detection,
+                                      never toggle) (Since 1.8.0) */
 } svp_config_t;
 
 typedef struct svp_player_entry_t {
@@ -274,6 +279,12 @@ typedef struct svp_status_t {
     uint8_t  voice_detected; /* 1 while voice detection hears speech (SVP_TALK_MODE_VOICE only) (Since 1.6.0) */
     uint8_t  voice_activation_key; /* Key voice detection holds while speech is heard; 0 = none, for example no
                                       key registered yet (SVP_TALK_MODE_VOICE only) (Since 1.6.0) */
+    uint64_t key_channels_generation; /* Changes whenever svp_get_key_channels() may answer differently
+                                      (a key used, server key bindings, remembered channels) (Since 1.8.0) */
+    uint32_t talk_limit_ms;      /* Longest continuous transmission the server allows (SvSetPlayerMaxTalkTime);
+                                    0 = no cap or older server (Since 1.8.0) */
+    uint32_t mute_remaining_ms;  /* Time left in the current server mute; 0 when not muted, untimed or older
+                                    server (Since 1.8.0) */
 } svp_status_t;
 
 typedef struct svp_voice_effect_state_t {
@@ -287,6 +298,32 @@ typedef struct svp_voice_effect_state_t {
     uint8_t  reserved[2];
     uint32_t allowed_mask; /* Bit N set = effect N unlocked for this player (NONE is always allowed) */
 } svp_voice_effect_state_t;
+
+/* What a voice key opens (Since 1.8.0, svp_get_key_channels / svp_set_remembered_key_channels). */
+enum {
+    SVP_KEY_CHANNELS_UNKNOWN = 0,  /* never used, no server binding, nothing remembered */
+    SVP_KEY_CHANNELS_NONE    = 1,  /* used, opened no voice channel (a menu key, for example) */
+    SVP_KEY_CHANNELS_LISTED  = 2   /* the channels below */
+};
+enum {
+    SVP_KEY_SOURCE_USED       = 0, /* learned when the key was used in this session */
+    SVP_KEY_SOURCE_SERVER     = 1, /* the server's SvBindKeyToStream bindings (1.8.0+ servers) */
+    SVP_KEY_SOURCE_REMEMBERED = 2  /* given by the launcher with svp_set_remembered_key_channels() */
+};
+#define SVP_MAX_KEY_CHANNELS 8
+
+typedef struct svp_key_channel_t {
+    uint32_t color;        /* 0xAARRGGBB */
+    uint8_t  positional;   /* 1 = local (distance-based) channel, 0 = global */
+    char     name[SVP_MAX_STREAM_NAME_BYTES];
+} svp_key_channel_t;
+
+typedef struct svp_remembered_key_t {
+    uint8_t           vk;
+    uint8_t           no_channel;    /* 1 = used before and opened no voice channel */
+    uint8_t           channel_count; /* 0..SVP_MAX_KEY_CHANNELS */
+    svp_key_channel_t channels[SVP_MAX_KEY_CHANNELS];
+} svp_remembered_key_t;
 
 typedef struct svp_stream_tag_t {
     uint32_t color;        /* 0xAARRGGBB (HUD renders opaque alpha 255 and ignores top alpha bits) */
@@ -464,7 +501,61 @@ SVP_API svp_result_t svp_get_key_states(svp_session_t* session,
                                         uint32_t* out_count,
                                         uint64_t* out_generation);
 
-/** Any thread. Blocks touch/key activation transmission while chat or a dialog is open (since 1.5.0 also clears any toggle-mode latch; the player taps again to resume). */
+/**
+ * Any thread (non-blocking). Since 1.8.0.
+ * What voice key `vk_code` opens: learned when it was used in this session, else the server's key
+ * bindings, else what the launcher remembered (svp_set_remembered_key_channels). `out_state` gets
+ * SVP_KEY_CHANNELS_*, `out_source` SVP_KEY_SOURCE_*, `out_count` the channel count (copied up to
+ * `max_channels`; `out_channels` may be NULL when `max_channels == 0`). Show a key in a "voice
+ * detection key" list only when its state is SVP_KEY_CHANNELS_LISTED.
+ */
+SVP_API svp_result_t svp_get_key_channels(svp_session_t* session,
+                                          uint8_t vk_code,
+                                          svp_key_channel_t* out_channels,
+                                          uint32_t max_channels,
+                                          uint32_t* out_count,
+                                          uint8_t* out_state,
+                                          uint8_t* out_source);
+
+/**
+ * Any thread. Since 1.8.0.
+ * Channels the launcher saved for the connected server in earlier sessions (keyed by
+ * `svp_status_t.server_endpoint`), used for keys not used yet in this session. Call it after each
+ * connection (and with `count == 0` to clear); save entries again when
+ * `svp_status_t.key_channels_generation` changes, from svp_get_key_channels() results whose source
+ * is SVP_KEY_SOURCE_USED or SVP_KEY_SOURCE_SERVER.
+ */
+SVP_API svp_result_t svp_set_remembered_key_channels(svp_session_t* session,
+                                                     const svp_remembered_key_t* keys,
+                                                     uint32_t count);
+
+/* Voice detection calibration (Since 1.8.0). */
+enum {
+    SVP_VOICE_CALIBRATION_IDLE     = 0,
+    SVP_VOICE_CALIBRATION_SILENCE  = 1, /* ask the player to stay quiet (3 s) */
+    SVP_VOICE_CALIBRATION_SPEECH   = 2, /* ask the player to talk normally (4 s) */
+    SVP_VOICE_CALIBRATION_DONE     = 3, /* `sensitivity` holds the result */
+    SVP_VOICE_CALIBRATION_NO_VOICE = 4  /* no speech heard: ask the player to try again */
+};
+
+typedef struct svp_voice_calibration_t {
+    uint32_t struct_size;
+    uint8_t  phase;        /* SVP_VOICE_CALIBRATION_* */
+    uint8_t  seconds_left; /* in the current phase */
+    int32_t  sensitivity;  /* 0..100 when DONE, else -1 */
+} svp_voice_calibration_t;
+
+/**
+ * Any thread. Since 1.8.0. Measures 3 s of the room and 4 s of the player's speech in
+ * SVP_TALK_MODE_VOICE and suggests a voice_activation_sensitivity; speech is not transmitted meanwhile.
+ * Poll svp_get_voice_calibration(); after DONE, send the result with svp_set_config(). Reading a DONE or
+ * NO_VOICE state returns the calibration to IDLE. It stops if the talk mode changes.
+ */
+SVP_API svp_result_t svp_start_voice_calibration(svp_session_t* session);
+SVP_API svp_result_t svp_cancel_voice_calibration(svp_session_t* session);
+SVP_API svp_result_t svp_get_voice_calibration(svp_session_t* session, svp_voice_calibration_t* out_state);
+
+/** Any thread. Set while chat or a dialog is open: touch/key presses made meanwhile are ignored (the player is typing). Since 1.8.0 a key already held stays held until released, toggle-mode latches stay on and voice detection keeps working; only svp_set_suspended() and the frame watchdog release everything (1.5.0-1.7.x released held keys and cleared toggle latches). */
 SVP_API svp_result_t svp_set_input_blocked(svp_session_t* session, uint8_t blocked);
 
 /**

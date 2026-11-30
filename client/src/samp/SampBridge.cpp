@@ -15,6 +15,7 @@
 
 #include <RakNet/BitStream.h>
 #include <RakNet/RakClientInterface.h>
+#include <RakNet/PacketEnumerations.h>
 
 #include <algorithm>
 #include <atomic>
@@ -563,6 +564,21 @@ public:
                 }
                 continue;
             }
+            if (pkt->data && pkt->length >= 1) {
+                // SA-MP keeps "reconnecting" after these without a disconnect: remember it so voice
+                // can say the server is unreachable instead of blaming the UDP port.
+                const unsigned char id = pkt->data[0];
+                if (id == ID_CONNECTION_LOST || id == ID_DISCONNECTION_NOTIFICATION) {
+                    if (!owner_.serverLinkLost_.exchange(true, std::memory_order_acq_rel)) {
+                        SVPLUS_LOG_WRN_CAT("samp", "SA-MP lost the connection to the server (%s); it will try to reconnect",
+                                           id == ID_CONNECTION_LOST ? "timed out" : "closed by the server");
+                    }
+                } else if (id == ID_CONNECTION_REQUEST_ACCEPTED) {
+                    if (owner_.serverLinkLost_.exchange(false, std::memory_order_acq_rel)) {
+                        SVPLUS_LOG_INF_CAT("samp", "SA-MP reached the server again");
+                    }
+                }
+            }
             return pkt;
         }
     }
@@ -658,7 +674,9 @@ public:
                 static_cast<std::uint32_t>(protocol::PlusCapabilityFlags::AdaptiveJitter) |
                 static_cast<std::uint32_t>(protocol::PlusCapabilityFlags::Telemetry) |
                 static_cast<std::uint32_t>(protocol::PlusCapabilityFlags::VoiceEffects) |
-                static_cast<std::uint32_t>(protocol::PlusCapabilityFlags::RadioClicks);
+                static_cast<std::uint32_t>(protocol::PlusCapabilityFlags::RadioClicks) |
+                static_cast<std::uint32_t>(protocol::PlusCapabilityFlags::KeyBindings) |
+                static_cast<std::uint32_t>(protocol::PlusCapabilityFlags::VoiceLimits);
             ext.clientBuild = svplus::version::kClientBuild;
 
             patchedBs.Write(reinterpret_cast<const char*>(&conn), sizeof(conn));
@@ -1134,6 +1152,7 @@ void SampBridge::tick() {
         }
         if (nowConn != prevConnected_) {
             prevConnected_ = nowConn;
+            serverLinkLost_.store(false, std::memory_order_release);
             if (nowConn) {
                 const std::string host = getServerHostAddress();
                 const int port = getServerPort();
@@ -1268,21 +1287,53 @@ bool SampBridge::isTextInputBlockingKeys() const noexcept {
     return isChatInputOpen() || isDialogOpen() || isGameMenuOpen();
 }
 
+// Win32 cursor display counter (>= 0 shows the cursor).
+static int win32CursorCount() noexcept {
+    const int probe = ShowCursor(TRUE);
+    ShowCursor(FALSE);
+    return probe - 1;
+}
+
+static void setWin32CursorCount(int target) noexcept {
+    int cur = win32CursorCount();
+    int safety = 0;
+    while (cur < target && safety++ < 32) {
+        cur = ShowCursor(TRUE);
+    }
+    safety = 0;
+    while (cur > target && safety++ < 32) {
+        cur = ShowCursor(FALSE);
+    }
+}
+
+bool SampBridge::applySampCursorMode(int mode, bool immediatelyHide) noexcept {
+    if (!sampBase_ || !layout_.gamePtr || !layout_.gameSetCursorModeRva) {
+        return false;
+    }
+    void* game = nullptr;
+    if (!safeReadBytes(reinterpret_cast<const void*>(sampBase_ + layout_.gamePtr), &game, sizeof(game)) ||
+        !isPlausiblePointer(game)) {
+        return false;
+    }
+    using SetCursorModeFn = void(__thiscall*)(void*, int, BOOL);
+    const auto fn = reinterpret_cast<SetCursorModeFn>(sampBase_ + layout_.gameSetCursorModeRva);
+    fn(game, mode, immediatelyHide ? TRUE : FALSE);
+    return true;
+}
+
+void SampBridge::applyMenuCursor() noexcept {
+    (void)applySampCursorMode(3, false);
+    // Ensure Win32 cursor display counter is >= 0 while the configuration UI is active.
+    if (win32CursorCount() < 0) {
+        setWin32CursorCount(0);
+    }
+}
+
 void SampBridge::setMenuCursorMode(bool open) noexcept {
     if (open == cursorOpenedByMenu_) {
         return;
     }
     cursorOpenedByMenu_ = open;
-
-    void* game = nullptr;
-    using SetCursorModeFn = void(__thiscall*)(void*, int, BOOL);
-    SetCursorModeFn fn = nullptr;
-    if (sampBase_ && layout_.gamePtr && layout_.gameSetCursorModeRva) {
-        if (safeReadBytes(reinterpret_cast<const void*>(sampBase_ + layout_.gamePtr), &game, sizeof(game)) &&
-            isPlausiblePointer(game)) {
-            fn = reinterpret_cast<SetCursorModeFn>(sampBase_ + layout_.gameSetCursorModeRva);
-        }
-    }
 
     if (open) {
         CURSORINFO ci{};
@@ -1301,64 +1352,71 @@ void SampBridge::setMenuCursorMode(bool open) noexcept {
             savedCursorState_.hasClipRect = false;
         }
 
-        const int probe = ShowCursor(TRUE);
-        ShowCursor(FALSE);
-        savedCursorState_.winShowCursorCount = probe - 1;
+        savedCursorState_.winShowCursorCount = win32CursorCount();
         // Normal gameplay has OS cursor hidden (mode 0); active SA-MP UI dialogs/SelectTextDraw show it (mode 3).
         savedCursorState_.sampCursorMode = savedCursorState_.winCursorShowing ? 3 : 0;
+        // Chat or a dialog open now sets its own mode again when it closes, so its mode is not restored later.
+        savedCursorState_.textUiAtOpen = isChatInputOpen() || isDialogOpen();
         savedCursorState_.valid = true;
+        menuTextUiOpen_ = savedCursorState_.textUiAtOpen;
+        applyMenuCursor();
+        return;
+    }
 
-        if (fn && game) {
-            fn(game, 3, FALSE);
-        }
+    // Restore what the game needs now, not only what it had when the menu opened: chat or a dialog
+    // opened or closed meanwhile changed the cursor mode on SA-MP's side.
+    const bool dialogNow = isDialogOpen();
+    const bool chatNow   = isChatInputOpen();
+    int restoreMode    = savedCursorState_.valid ? savedCursorState_.sampCursorMode : 0;
+    bool cursorVisible = savedCursorState_.valid && savedCursorState_.winCursorShowing;
+    if (dialogNow || chatNow) {
+        // Stay locked until SA-MP closes that UI (closing resets the mode itself); a dialog needs the cursor.
+        restoreMode   = 3;
+        cursorVisible = dialogNow;
+    } else if (savedCursorState_.valid && savedCursorState_.textUiAtOpen) {
+        restoreMode   = 0; // the chat or dialog open when the menu opened is gone
+        cursorVisible = false;
+    }
+    (void)applySampCursorMode(restoreMode, restoreMode == 0);
 
-        // Ensure Win32 cursor display counter is >= 0 while the configuration UI is active.
-        const int openProbe = ShowCursor(TRUE);
-        ShowCursor(FALSE);
-        int curCount = openProbe - 1;
-        int safety = 0;
-        while (curCount < 0 && safety++ < 32) {
-            curCount = ShowCursor(TRUE);
-        }
-    } else {
-        const int restoreMode = savedCursorState_.valid ? savedCursorState_.sampCursorMode : 0;
-        if (fn && game) {
-            fn(game, restoreMode, restoreMode == 0 ? TRUE : FALSE);
-        }
-
-        if (savedCursorState_.valid) {
-            if (savedCursorState_.hasClipRect) {
-                const RECT rc{
-                    savedCursorState_.clipLeft,
-                    savedCursorState_.clipTop,
-                    savedCursorState_.clipRight,
-                    savedCursorState_.clipBottom
-                };
-                ClipCursor(&rc);
-            } else {
-                ClipCursor(nullptr);
-            }
-
-            const int nowProbe = ShowCursor(TRUE);
-            ShowCursor(FALSE);
-            int curCount = nowProbe - 1;
-            int safety = 0;
-            while (curCount < savedCursorState_.winShowCursorCount && safety++ < 32) {
-                curCount = ShowCursor(TRUE);
-            }
-            safety = 0;
-            while (curCount > savedCursorState_.winShowCursorCount && safety++ < 32) {
-                curCount = ShowCursor(FALSE);
-            }
-
-            SetCursor(savedCursorState_.winCursorShowing
-                          ? static_cast<HCURSOR>(savedCursorState_.winCursorHandle)
-                          : nullptr);
-            savedCursorState_.valid = false;
+    if (savedCursorState_.valid) {
+        if (savedCursorState_.hasClipRect) {
+            const RECT rc{
+                savedCursorState_.clipLeft,
+                savedCursorState_.clipTop,
+                savedCursorState_.clipRight,
+                savedCursorState_.clipBottom
+            };
+            ClipCursor(&rc);
         } else {
-            SetCursor(nullptr);
+            ClipCursor(nullptr);
         }
     }
+
+    const int savedCount = savedCursorState_.valid ? savedCursorState_.winShowCursorCount : -1;
+    setWin32CursorCount(cursorVisible ? (std::max)(savedCount, 0) : (std::min)(savedCount, -1));
+    HCURSOR handle = nullptr;
+    if (cursorVisible) {
+        handle = (savedCursorState_.valid && savedCursorState_.winCursorShowing && savedCursorState_.winCursorHandle)
+            ? static_cast<HCURSOR>(savedCursorState_.winCursorHandle)
+            : LoadCursor(nullptr, IDC_ARROW);
+    }
+    SetCursor(handle);
+    savedCursorState_.valid = false;
+}
+
+void SampBridge::maintainMenuCursorMode() noexcept {
+    if (!cursorOpenedByMenu_) {
+        return;
+    }
+    // Opening or closing chat or a dialog makes SA-MP set its own cursor mode (closing even frees the
+    // camera and hides the cursor); put the menu's back so the menu keeps the mouse.
+    const bool textUi = isChatInputOpen() || isDialogOpen();
+    if (textUi == menuTextUiOpen_) {
+        return;
+    }
+    menuTextUiOpen_ = textUi;
+    applyMenuCursor();
 }
 
 bool SampBridge::sendControlPacket(std::uint16_t packetId, const void* payload, std::uint16_t payloadSize) {

@@ -35,6 +35,7 @@ Running **`SampVoice-Plus-Setup.exe`** detects legacy SampVoice files (`sampvoic
 ### Replacing the Server Binary (`plugins/` or `components/`)
 * **open.mp:** Replace the component with `components/sampvoice.dll` (Windows) or `components/sampvoice.so` (Linux x86).
 * **SA-MP `0.3.7-R2` / `R3` / `0.3.DL-R1`:** Replace `plugins/sampvoice.dll` / `.so` and update `pawno/include/sampvoice.inc`.
+* **Server Log (no more `svlog.txt`):** Legacy plugins wrote a separate `svlog.txt` in the server root. SampVoice Plus writes its messages, tagged `[sv+:INF]`, `[sv+:WRN]`, `[sv+:ERR]` or `[sv+:DBG]`, to the server's own log (the console and `server_log.txt`, or the file set in open.mp's `logging.file`), so voice events sit in order with the rest of the server; a leftover `svlog.txt` can be deleted. Only when the server gives the plugin no log function does it write `svplus.log` instead.
 * **External Relay Removal (`CyberMor 4.x`):** SampVoice Plus integrates the voice relay inside the plugin/component — shut down the separate `voice` binary and open one UDP port (`sampvoice.port` in `server.cfg` or `config.json`).
 
 ### Client Compatibility

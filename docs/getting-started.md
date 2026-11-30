@@ -30,6 +30,8 @@ Settings (`sampvoice.ini`) and session logs live under `Documents\GTA San Andrea
 
 When it opens, the installer checks whether a newer SampVoice Plus has been published (it reads the public "latest release" page, waiting at most a few seconds). If there is one, it offers **Open the download page** (setup closes and the page opens in your browser) or **Install X.Y.Z anyway**. Without internet nothing is shown, and silent installs skip the check.
 
+Since `1.8.0` the installer also recognizes a SampVoice Plus copied by hand (a Plus `sampvoice.asi` in the root folder or in `scripts\`, with no installer records): the detection page says it is already installed (verify and repair), shows *Updating SampVoice Plus from X to Y*, or asks before putting an older version over a newer one, exactly as for an installation it made itself. The installed `sampvoice.asi` takes its place (a copy in `scripts\` is deleted, so only one loads), and uninstalling removes SampVoice Plus completely instead of putting the hand-copied file back. Installing into a second GTA folder adds its own entry to the Windows installed apps list (*SampVoice Plus X (<folder>)*), so each folder can be uninstalled on its own.
+
 ### Installer Command-Line Options
 For automated or silent deployments of `SampVoice-Plus-Setup.exe`:
 * `/VERYSILENT` — runs non-interactively using **Backup** mode for any existing legacy SampVoice files.

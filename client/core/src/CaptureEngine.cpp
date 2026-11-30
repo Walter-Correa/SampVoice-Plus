@@ -230,6 +230,7 @@ void CaptureEngine::latchPressedKeysForMute() noexcept {
                 binding.toggleLatched = false;
                 binding.rawDownLast = false;
                 binding.muteLatched = true;
+                binding.releaseAt = {};
                 binding.latchSawMute = serverMuted_.load(std::memory_order_acquire);
                 latchedKeys.push_back(binding.vk);
             }
@@ -820,6 +821,12 @@ void CaptureEngine::onVadFrame(void* ctx, float speechProbability, float inputRm
     if (!self || !self->vadModeActive_) {
         return;
     }
+    if (self->processVadCalibrationFrame(speechProbability, inputRmsDb + self->vadGainDb_)) {
+        // Calibrating: speech is measured, never sent.
+        self->vadGate_.reset();
+        self->vadSpeechOpen_ = false;
+        return;
+    }
     if (self->vadPausedByKey_ || std::chrono::steady_clock::now() < self->vadResumeAt_) {
         // Talking on another key (or just let go of it): that speech is not for the voice key.
         self->vadGate_.reset();
@@ -828,6 +835,100 @@ void CaptureEngine::onVadFrame(void* ctx, float speechProbability, float inputRm
     }
     // RNNoise sees the microphone before "Microphone gain"; judge the level others would hear.
     self->vadSpeechOpen_ = self->vadGate_.onFrame(speechProbability, inputRmsDb + self->vadGainDb_);
+}
+
+bool CaptureEngine::processVadCalibrationFrame(float speechProbability, float levelDb) noexcept {
+    const int request = vadCalRequest_.exchange(0, std::memory_order_acq_rel);
+    if (request == 2) {
+        vadCalPhase_.store(kVadCalIdle, std::memory_order_release);
+        vadCalFramesLeft_.store(0, std::memory_order_release);
+        return false;
+    }
+    if (request == 1) {
+        vadCalNoiseLevels_.clear();
+        vadCalNoiseProbs_.clear();
+        vadCalSpeechLevels_.clear();
+        vadCalSpeechProbs_.clear();
+        vadCalNoiseLevels_.reserve(kVadCalSilenceFrames);
+        vadCalNoiseProbs_.reserve(kVadCalSilenceFrames);
+        vadCalSpeechLevels_.reserve(kVadCalSpeechFrames);
+        vadCalSpeechProbs_.reserve(kVadCalSpeechFrames);
+        vadCalFrame_ = 0;
+        vadCalResult_.store(-1, std::memory_order_release);
+        vadCalFramesLeft_.store(kVadCalSilenceFrames, std::memory_order_release);
+        vadCalPhase_.store(kVadCalSilence, std::memory_order_release);
+        SVPLUS_LOG_INF_CAT("audio", "Voice detection calibration started (3 s silence, then 4 s speech)");
+    }
+    const int phase = vadCalPhase_.load(std::memory_order_acquire);
+    if (phase != kVadCalSilence && phase != kVadCalSpeech) {
+        return false;
+    }
+    ++vadCalFrame_;
+    if (phase == kVadCalSilence) {
+        if (vadCalFrame_ > kVadCalSkipFrames) {
+            vadCalNoiseLevels_.push_back(levelDb);
+            vadCalNoiseProbs_.push_back(speechProbability);
+        }
+        if (vadCalFrame_ >= kVadCalSilenceFrames) {
+            vadCalFrame_ = 0;
+            vadCalFramesLeft_.store(kVadCalSpeechFrames, std::memory_order_release);
+            vadCalPhase_.store(kVadCalSpeech, std::memory_order_release);
+        } else {
+            vadCalFramesLeft_.store(kVadCalSilenceFrames - vadCalFrame_, std::memory_order_release);
+        }
+        return true;
+    }
+    vadCalSpeechLevels_.push_back(levelDb);
+    vadCalSpeechProbs_.push_back(speechProbability);
+    if (vadCalFrame_ < kVadCalSpeechFrames) {
+        vadCalFramesLeft_.store(kVadCalSpeechFrames - vadCalFrame_, std::memory_order_release);
+        return true;
+    }
+    const int result = computeVadCalibration(vadCalNoiseLevels_, vadCalNoiseProbs_,
+                                             vadCalSpeechLevels_, vadCalSpeechProbs_);
+    vadCalResult_.store(result, std::memory_order_release);
+    vadCalFramesLeft_.store(0, std::memory_order_release);
+    vadCalPhase_.store(result >= 0 ? kVadCalDone : kVadCalNoVoice, std::memory_order_release);
+    if (result >= 0) {
+        SVPLUS_LOG_INF_CAT("audio", "Voice detection calibration: sensitivity %d", result);
+    } else {
+        SVPLUS_LOG_INF_CAT("audio", "Voice detection calibration: no speech heard");
+    }
+    return true;
+}
+
+int CaptureEngine::computeVadCalibration(std::vector<float> noiseLevels, std::vector<float> noiseProbs,
+                                         const std::vector<float>& speechLevels,
+                                         const std::vector<float>& speechProbs) noexcept {
+    try {
+        std::vector<float> voiced;
+        for (std::size_t i = 0; i < speechLevels.size() && i < speechProbs.size(); ++i) {
+            if (speechProbs[i] >= 0.5f) {
+                voiced.push_back(speechLevels[i]);
+            }
+        }
+        if (voiced.size() < 40u || noiseLevels.empty()) {
+            return -1;
+        }
+        const auto percentile = [](std::vector<float>& v, float p) {
+            std::sort(v.begin(), v.end());
+            const auto idx = static_cast<std::size_t>(std::lround(p * static_cast<float>(v.size() - 1u)));
+            return v[(std::min)(idx, v.size() - 1u)];
+        };
+        const float room = percentile(noiseLevels, 0.95f);
+        const float roomProb = noiseProbs.empty() ? 0.0f : percentile(noiseProbs, 0.90f);
+        const float voice = percentile(voiced, 0.5f);
+        // Level gate between the room and the voice, leaning toward catching quieter words.
+        const float upper = (std::max)(room + 2.0f, voice - 3.0f);
+        const float threshold = std::clamp(((room + 4.0f) + (voice - 8.0f)) * 0.5f, room + 2.0f, upper);
+        // VoiceActivityGate: level >= -30 - 30 * s / 100, probability >= 0.90 - 0.55 * s / 100.
+        float s = (-30.0f - threshold) * 100.0f / 30.0f;
+        const float probCap = (0.90f - (roomProb + 0.05f)) * 100.0f / 0.55f; // stay above what the room scores
+        s = (std::min)(s, probCap);
+        return std::clamp(static_cast<int>(std::lround(s)), 0, 100);
+    } catch (...) {
+        return -1;
+    }
 }
 
 void CaptureEngine::setVoiceActivationMode(bool active) noexcept {
@@ -846,6 +947,9 @@ void CaptureEngine::setVoiceActivationMode(bool active) noexcept {
         micNoise_.setFrameObserver(nullptr, nullptr);
         vadNoise_.destroy();
         vadKeyInUse_.store(0u, std::memory_order_release);
+        vadCalRequest_.store(0, std::memory_order_release);
+        vadCalPhase_.store(kVadCalIdle, std::memory_order_release);
+        vadCalFramesLeft_.store(0, std::memory_order_release);
     }
     SVPLUS_LOG_INF_CAT("audio", "Voice detection talk mode %s", active ? "enabled" : "disabled");
 }
@@ -1165,6 +1269,9 @@ void CaptureEngine::evaluateActivationKeys(
         keyCb = onKeyState_;
         const bool micAvailable = cfg.microEnable && hasDeviceNow;
         const bool isToggleMode = allowToggleMode && (cfg.talkMode == TalkMode::Toggle);
+        const auto releaseDelay = std::chrono::milliseconds(std::clamp(cfg.pttReleaseDelayMs, 0, kMaxPttReleaseDelayMs));
+        bool anyNewPress = false;
+        std::vector<std::size_t> delayedKeys;
         // "Voice detection" holds the key the player chose for this server while speech is detected,
         // and nothing when no key is chosen or the server did not register it (no automatic pick:
         // each key opens a different channel). Physical keys keep working.
@@ -1186,19 +1293,39 @@ void CaptureEngine::evaluateActivationKeys(
         // speech meanwhile never counts. Scripts that serve one key at a time (ignoring a second
         // press) would otherwise stop the voice when that other key is released while the voice
         // key still looks held.
+        // Chat, a dialog or typing in the F11 menu only stop new physical presses (those keys are
+        // typing): a key already held stays held until let go, toggle latches stay and voice detection
+        // goes on, since the player is still in the game. With the F11 menu merely open, keyboard keys
+        // talk as usual and only mouse-button keys are clicks. Only a paused or minimized game (pause
+        // menu, focus lost, app suspended) releases everything.
+        const bool menuOpenOnly = inputBlocked && inputBlockReason != nullptr &&
+                                  std::strcmp(inputBlockReason, kBlockReasonSettingsMenu) == 0;
+        const bool softBlock = menuOpenOnly ||
+                               (inputBlocked && inputBlockReason != nullptr &&
+                                (std::strcmp(inputBlockReason, kBlockReasonMenuTyping) == 0 ||
+                                 std::strcmp(inputBlockReason, kBlockReasonTextInput) == 0));
+        const bool hardBlock = inputBlocked && !softBlock;
         physDownScratch_.resize(activationKeys_.size());
         bool otherKeyHeld = false;
         for (std::size_t i = 0; i < activationKeys_.size(); ++i) {
-            const std::uint8_t vk = activationKeys_[i].vk;
-            const bool down = isKeyPhysicallyDown ? isKeyPhysicallyDown(vk, keyProbeCtx) : false;
-            physDownScratch_[i] = down ? 1u : 0u;
-            if (down && static_cast<std::uint32_t>(vk) != cfg.menuHotkey) {
+            auto& b = activationKeys_[i];
+            const bool down = isKeyPhysicallyDown ? isKeyPhysicallyDown(b.vk, keyProbeCtx) : false;
+            const bool mouseButton = b.vk == 0x01u || b.vk == 0x02u || b.vk == 0x04u || b.vk == 0x05u || b.vk == 0x06u;
+            const bool newPressBlocked = inputBlocked && !(menuOpenOnly && !mouseButton);
+            // A key that went down while typing stays typing until it is let go, so closing chat or a
+            // menu field with a letter still held never opens the microphone.
+            if (!down) {
+                b.swallowed = false;
+            } else if (softBlock && newPressBlocked && !b.physHeld) {
+                b.swallowed = true;
+            }
+            const bool held = down && !b.swallowed && (!newPressBlocked || (softBlock && b.physHeld));
+            b.physHeld = held;
+            physDownScratch_[i] = static_cast<std::uint8_t>((down ? 1u : 0u) | (held ? 2u : 0u));
+            if (held && static_cast<std::uint32_t>(b.vk) != cfg.menuHotkey) {
                 otherKeyHeld = true;
             }
         }
-        const bool menuOnlyBlock = inputBlocked && inputBlockReason != nullptr &&
-                                   std::strcmp(inputBlockReason, kBlockReasonSettingsMenu) == 0;
-        const bool voiceInputBlocked = inputBlocked && !menuOnlyBlock;
         const bool voicePausedByKey = isVoiceMode && otherKeyHeld;
         if (voicePausedByKey) {
             // Speech on the other key never counts: after it is let go, only new speech (after a
@@ -1210,12 +1337,15 @@ void CaptureEngine::evaluateActivationKeys(
             vadPausedByKey_ = false;
             vadResumeAt_ = now + kVadResumeDelay;
         }
+        vadPausedUi_.store(isVoiceMode && (voicePausedByKey || now < vadResumeAt_ || hardBlock),
+                           std::memory_order_release);
         const bool voiceSpeaking = isVoiceMode && vadSpeechOpen_ && !voicePausedByKey;
         const bool serverMutedNow = serverMuted_.load(std::memory_order_acquire);
 
         for (std::size_t keyIndex = 0; keyIndex < activationKeys_.size(); ++keyIndex) {
             auto& binding = activationKeys_[keyIndex];
-            const bool physDown = physDownScratch_[keyIndex] != 0u;
+            const bool physDown = (physDownScratch_[keyIndex] & 1u) != 0u;
+            const bool physHeld = (physDownScratch_[keyIndex] & 2u) != 0u;
             if (static_cast<std::uint32_t>(binding.vk) == cfg.menuHotkey) {
                 anyConflictNow = true;
                 conflictVkNow  = binding.vk;
@@ -1265,16 +1395,17 @@ void CaptureEngine::evaluateActivationKeys(
                 continue;
             }
 
-            const bool rawDown = micAvailable && ((!inputBlocked && physDown) || (!voiceInputBlocked && voiceDown));
+            const bool rawDown = micAvailable && (physHeld || (!hardBlock && voiceDown));
             const bool voiceChange = voiceDown != binding.voiceDownLast && physDown == binding.physDownLast;
             const bool wasToggleLatched = binding.toggleLatched;
             bool down = false;
+            bool delayExpired = false;
             if (isToggleMode) {
                 if (rawDown && !binding.rawDownLast) {
                     binding.toggleLatched = !binding.toggleLatched;
                 }
                 binding.rawDownLast = rawDown;
-                if (!micAvailable || inputBlocked) {
+                if (!micAvailable || hardBlock) {
                     binding.toggleLatched = false;
                 }
                 down = binding.toggleLatched;
@@ -1282,6 +1413,25 @@ void CaptureEngine::evaluateActivationKeys(
                 binding.toggleLatched = false;
                 binding.rawDownLast   = rawDown;
                 down = rawDown;
+                // A key let go by hand keeps transmitting for releaseDelay, so the last syllable is not
+                // cut; never after a pause/minimize or with the microphone gone.
+                if (rawDown || hardBlock || !micAvailable) {
+                    binding.releaseAt = {};
+                } else if (binding.pressed) {
+                    if (binding.releaseAt.time_since_epoch().count() == 0 && binding.physDownLast && !physDown &&
+                        releaseDelay.count() > 0) {
+                        binding.releaseAt = now + releaseDelay;
+                    }
+                    if (binding.releaseAt.time_since_epoch().count() != 0) {
+                        if (now < binding.releaseAt) {
+                            down = true;
+                            delayedKeys.push_back(keyIndex);
+                        } else {
+                            binding.releaseAt = {};
+                            delayExpired = true;
+                        }
+                    }
+                }
             }
 
             if (down != binding.pressed) {
@@ -1290,17 +1440,22 @@ void CaptureEngine::evaluateActivationKeys(
                     reason = "micro_disabled";
                 } else if (!hasDeviceNow) {
                     reason = "no_mic_device";
-                } else if (inputBlocked && !(menuOnlyBlock && voiceChange)) {
+                } else if (hardBlock) {
                     reason = (inputBlockReason && inputBlockReason[0] != '\0')
                         ? inputBlockReason
                         : "input_blocked";
                 } else if (wasToggleLatched && !allowToggleMode && !down) {
                     reason = "toggle_disallowed_by_server";
+                } else if (delayExpired) {
+                    reason = "ptt_release_delay";
                 } else if (voiceChange) {
                     reason = (!voiceDown && voicePausedByKey) ? "voice_detection_paused_by_held_key"
                                                               : "voice_detection";
                 } else if (physDown == binding.physDownLast) {
                     reason = "unblocked_or_mic_restored";
+                }
+                if (down) {
+                    anyNewPress = true;
                 }
                 binding.pressed = down;
                 transitions.push_back({binding.vk, down, reason});
@@ -1309,8 +1464,20 @@ void CaptureEngine::evaluateActivationKeys(
             binding.voiceDownLast = voiceDown;
             if (binding.pressed) {
                 anyKeyHeld = true;
-                if (physDown) {
+                if (physHeld) {
                     anyPhysicalHeld = true;
+                }
+            }
+        }
+        // Another key pressed while one is in its release delay: that one goes now, so scripts that serve
+        // one key at a time see the old key released before the new press.
+        if (anyNewPress) {
+            for (const std::size_t idx : delayedKeys) {
+                auto& b = activationKeys_[idx];
+                if (b.pressed && b.releaseAt.time_since_epoch().count() != 0) {
+                    b.releaseAt = {};
+                    b.pressed = false;
+                    transitions.push_back({b.vk, false, "ptt_release_delay_cut"});
                 }
             }
         }
@@ -1434,6 +1601,7 @@ void CaptureEngine::tick(const CoreConfig& cfg,
     setVoiceActivationMode(voiceMode);
     if (voiceMode) {
         vadGate_.setSensitivity(cfg.voiceActivationSensitivity);
+        vadGate_.setHoldMs(cfg.voiceActivationHoldMs);
         if (!cfg.microEnable || !hasDevice_.load(std::memory_order_acquire) || !recordHandle_) {
             vadGate_.reset();
             vadSpeechOpen_ = false;

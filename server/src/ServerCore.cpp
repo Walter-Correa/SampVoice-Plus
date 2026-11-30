@@ -893,7 +893,9 @@ void ServerCore::Tick() {
                 protocol::PlusCapabilityFlags::Telemetry |
                 protocol::PlusCapabilityFlags::VoiceLatency |
                 protocol::PlusCapabilityFlags::VoiceEffects |
-                protocol::PlusCapabilityFlags::RadioClicks
+                protocol::PlusCapabilityFlags::RadioClicks |
+                protocol::PlusCapabilityFlags::KeyBindings |
+                protocol::PlusCapabilityFlags::VoiceLimits
             );
             capPkt.recommendedFrameMs = protocol::kLegacyFrameMs;
             const auto capBuf = ControlPacketBuffer::Create(
@@ -917,6 +919,18 @@ void ServerCore::Tick() {
             }
             if (hasSpeakerStreams) {
                 SyncSpeakerStreams(initPlayerId);
+            }
+            if (!keyBindings_[initPlayerId].empty()) {
+                SendKeyBindings(initPlayerId);
+            }
+            if (maxTalkMs_[initPlayerId] != 0u) {
+                SendTalkLimit(initPlayerId);
+            }
+            if (slot->muteStatus.load(std::memory_order_acquire)) {
+                const auto left = slot->muteTimed
+                    ? std::chrono::duration_cast<std::chrono::milliseconds>(slot->muteExpireAt - std::chrono::steady_clock::now()).count()
+                    : 0;
+                SendMuteInfo(initPlayerId, left > 0 ? static_cast<uint32_t>(left) : 0u);
             }
 
             if (voiceStatus_) {
@@ -1010,6 +1024,7 @@ void ServerCore::Tick() {
     deferredDeleteSink_.FlushDueRecreates(
         now, adapter_, streamPool_, playerStore_.PlusFlags(), bestActiveDuckFactor_);
     ProcessExpiredMutes(now);
+    ProcessTalkTimeCaps(now);
     if (now - lastSpatialTick_ >= updateRate_) {
         lastSpatialTick_ = now;
         // Reconcile player voice-status deltas on updateRate_ cadence (~30 ms) to detect non-plugin joins/exits cleanly.
@@ -1530,6 +1545,14 @@ void ServerCore::HandlePlayerDisconnect(uint16_t playerId) {
     FlushRateLimitDrops(std::chrono::steady_clock::now(), true, playerId, true);
 
     ClearPlayerKeyBindings(playerId);
+    if (maxTalkMs_[playerId] != 0u) {
+        maxTalkMs_[playerId] = 0u;
+        maxTalkMuteMs_[playerId] = 0u;
+        maxTalkReleaseKeys_[playerId] = false;
+        talkCappedPlayers_.erase(std::remove(talkCappedPlayers_.begin(), talkCappedPlayers_.end(), playerId),
+                                 talkCappedPlayers_.end());
+    }
+    talkStartAt_[playerId] = {};
     bestActivePrio_[playerId] = 0u;
     prevBestActivePrio_[playerId] = 0u;
     bestActiveDuckPct_[playerId] = 100u;
@@ -1829,6 +1852,7 @@ bool ServerCore::SvRemoveKey(uint16_t playerId, uint8_t keyId) {
         bindings.end()
     );
     HandleBoundKeyRelease(playerId, keyId);
+    SendKeyBindings(playerId);
     const protocol::RemoveKeyPacket pkt{keyId};
     const auto buf = ControlPacketBuffer::Create(protocol::ControlPacketType::RemoveKey, pkt);
     adapter_.SendControlPacket(playerId, buf.Data(), buf.Size());
@@ -1850,6 +1874,7 @@ bool ServerCore::SvRemoveAllKeys(uint16_t playerId) {
         return false;
     }
     keyBindings_[playerId].clear();
+    SendKeyBindings(playerId);
     boundHeldKeys_[playerId].fill(0u);
     auto toDetach = boundSpeakerStreams_[playerId];
     boundSpeakerStreams_[playerId].clear();
@@ -1927,6 +1952,7 @@ bool ServerCore::SvBindKeyToStream(uint16_t playerId, uint8_t keyId, uint32_t st
     if (keyHeld) {
         (void)AttachSpeakerFromBinding(streamId, playerId);
     }
+    SendKeyBindings(playerId);
     return true;
 }
 
@@ -1949,6 +1975,7 @@ bool ServerCore::SvUnbindKeyFromStream(uint16_t playerId, uint8_t keyId, uint32_
     if (!removed) {
         return false;
     }
+    SendKeyBindings(playerId);
 
     const bool keyHeld = (boundHeldKeys_[playerId][keyId >> 6] & (uint64_t{1} << (keyId & 63))) != 0u;
     if (keyHeld) {
@@ -2002,6 +2029,9 @@ int32_t ServerCore::SvUnbindAllKeys(uint16_t playerId) {
     );
     const int32_t count = static_cast<int32_t>(bindings.size());
     bindings.clear();
+    if (count > 0) {
+        SendKeyBindings(playerId);
+    }
 
     auto toDetach = std::move(boundSpeakerStreams_[playerId]);
     boundSpeakerStreams_[playerId].clear();
@@ -2229,6 +2259,7 @@ bool ServerCore::SvMutePlayerEnable(uint16_t playerId, bool releaseKeys, uint32_
         const auto buf = ControlPacketBuffer::CreateEmpty(protocol::ControlPacketType::MuteEnable);
         adapter_.SendControlPacket(playerId, buf.Data(), buf.Size());
     }
+    SendMuteInfo(playerId, timeMs); // also when a new duration replaces the running one
 
     if (releaseKeys) {
         if (slot->clientProtocol.load(std::memory_order_acquire) >= protocol::kPlusVersion) {
@@ -3782,6 +3813,129 @@ bool ServerCore::ClientSupportsVoiceEffects(uint16_t playerId) const noexcept {
            (slot->capabilities.load(std::memory_order_acquire) &
             static_cast<uint32_t>(protocol::PlusCapabilityFlags::VoiceEffects)) != 0u &&
            adapter_.IsPlayerConnected(playerId);
+}
+
+bool ServerCore::ClientSupportsKeyBindings(uint16_t playerId) const noexcept {
+    if (playerId >= kMaxPlayers) {
+        return false;
+    }
+    const auto* slot = playerStore_.GetSlot(playerId);
+    return slot &&
+           slot->connected.load(std::memory_order_acquire) &&
+           slot->hasPlugin.load(std::memory_order_acquire) &&
+           slot->clientProtocol.load(std::memory_order_acquire) >= protocol::kPlusVersion &&
+           (slot->capabilities.load(std::memory_order_acquire) &
+            static_cast<uint32_t>(protocol::PlusCapabilityFlags::KeyBindings)) != 0u &&
+           adapter_.IsPlayerConnected(playerId);
+}
+
+void ServerCore::SendKeyBindings(uint16_t playerId) {
+    if (!ClientSupportsKeyBindings(playerId)) {
+        return;
+    }
+    auto& bindings = keyBindings_[playerId];
+    bindings.erase(
+        std::remove_if(bindings.begin(), bindings.end(), [this](const PlayerKeyBinding& b) {
+            return !streamPool_.Get(b.streamId);
+        }),
+        bindings.end()
+    );
+    std::array<uint8_t, sizeof(protocol::PlusKeyBindingsPacket) +
+                            kMaxKeyBindingsPerPlayer * sizeof(protocol::PlusKeyBindingEntry)> payload{};
+    const std::size_t count = (std::min)(bindings.size(), kMaxKeyBindingsPerPlayer);
+    const protocol::PlusKeyBindingsPacket hdr{static_cast<uint8_t>(count)};
+    std::memcpy(payload.data(), &hdr, sizeof(hdr));
+    std::size_t offset = sizeof(hdr);
+    for (std::size_t i = 0; i < count; ++i) {
+        const protocol::PlusKeyBindingEntry entry{bindings[i].keyId, bindings[i].streamId};
+        std::memcpy(payload.data() + offset, &entry, sizeof(entry));
+        offset += sizeof(entry);
+    }
+    const auto buf = ControlPacketBuffer::CreateRaw(protocol::ControlPacketType::PlusKeyBindings, payload.data(), offset);
+    adapter_.SendControlPacket(playerId, buf.Data(), buf.Size());
+}
+
+bool ServerCore::SvSetPlayerMaxTalkTime(uint16_t playerId, uint32_t maxMs, uint32_t muteMs, bool releaseKeys) {
+    const auto* slot = playerStore_.GetSlot(playerId);
+    if (!slot || !slot->connected.load(std::memory_order_acquire)) {
+        return false;
+    }
+    const bool wasCapped = maxTalkMs_[playerId] != 0u;
+    if (maxTalkMs_[playerId] != maxMs) {
+        talkStartAt_[playerId] = {}; // same cap again keeps the running count
+    }
+    maxTalkMs_[playerId] = maxMs;
+    // Never 0: a 0 ms SvMutePlayerEnable is an indefinite mute.
+    maxTalkMuteMs_[playerId] = std::clamp(muteMs, 100u, kMaxMuteDurationMs);
+    maxTalkReleaseKeys_[playerId] = releaseKeys;
+    SendTalkLimit(playerId);
+    if (maxMs != 0u && !wasCapped) {
+        talkCappedPlayers_.push_back(playerId);
+    } else if (maxMs == 0u && wasCapped) {
+        talkCappedPlayers_.erase(std::remove(talkCappedPlayers_.begin(), talkCappedPlayers_.end(), playerId),
+                                 talkCappedPlayers_.end());
+    }
+    return true;
+}
+
+bool ServerCore::ClientSupportsVoiceLimits(uint16_t playerId) const {
+    const auto* slot = playerStore_.GetSlot(playerId);
+    return slot && slot->hasPlugin.load(std::memory_order_acquire) &&
+           slot->clientProtocol.load(std::memory_order_acquire) >= protocol::kPlusVersion &&
+           (slot->capabilities.load(std::memory_order_acquire) &
+            static_cast<uint32_t>(protocol::PlusCapabilityFlags::VoiceLimits)) != 0u &&
+           adapter_.IsPlayerConnected(playerId);
+}
+
+void ServerCore::SendTalkLimit(uint16_t playerId) {
+    if (playerId >= kMaxPlayers || !ClientSupportsVoiceLimits(playerId)) {
+        return;
+    }
+    const protocol::PlusTalkLimitPacket pkt{maxTalkMs_[playerId]};
+    const auto buf = ControlPacketBuffer::Create(protocol::ControlPacketType::PlusTalkLimit, pkt);
+    adapter_.SendControlPacket(playerId, buf.Data(), buf.Size());
+}
+
+void ServerCore::SendMuteInfo(uint16_t playerId, uint32_t remainingMs) {
+    if (playerId >= kMaxPlayers || !ClientSupportsVoiceLimits(playerId)) {
+        return;
+    }
+    const protocol::PlusMuteInfoPacket pkt{remainingMs};
+    const auto buf = ControlPacketBuffer::Create(protocol::ControlPacketType::PlusMuteInfo, pkt);
+    adapter_.SendControlPacket(playerId, buf.Data(), buf.Size());
+}
+
+uint32_t ServerCore::SvGetPlayerMaxTalkTime(uint16_t playerId) const {
+    return playerId < kMaxPlayers ? maxTalkMs_[playerId] : 0u;
+}
+
+void ServerCore::ProcessTalkTimeCaps(std::chrono::steady_clock::time_point now) {
+    for (std::size_t i = 0; i < talkCappedPlayers_.size(); ++i) {
+        const uint16_t pid = talkCappedPlayers_[i];
+        const auto* slot = playerStore_.GetSlot(pid);
+        if (!slot || !slot->hasPlugin.load(std::memory_order_acquire) ||
+            slot->muteStatus.load(std::memory_order_acquire)) {
+            talkStartAt_[pid] = {};
+            continue;
+        }
+        const auto& bits = slot->pressedKeyBits;
+        const bool talking = (bits[0] | bits[1] | bits[2] | bits[3]) != 0u;
+        if (!talking) {
+            talkStartAt_[pid] = {};
+            continue;
+        }
+        if (talkStartAt_[pid].time_since_epoch().count() == 0) {
+            talkStartAt_[pid] = now;
+            continue;
+        }
+        if (now - talkStartAt_[pid] >= std::chrono::milliseconds(maxTalkMs_[pid])) {
+            talkStartAt_[pid] = {};
+            log::Logger::Log(log::Level::Debug, "Player %hu reached the %u ms talk time cap; muting for %u ms%s",
+                             pid, maxTalkMs_[pid], maxTalkMuteMs_[pid],
+                             maxTalkReleaseKeys_[pid] ? " and releasing keys" : "");
+            (void)SvMutePlayerEnable(pid, maxTalkReleaseKeys_[pid], maxTalkMuteMs_[pid]);
+        }
+    }
 }
 
 uint8_t ServerCore::ComputePlayerChoiceEffect(const PlayerVoiceSlot& slot) noexcept {

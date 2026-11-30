@@ -3,6 +3,7 @@
 #include "svplus/client/CaptureEngine.hpp"
 #include "svplus/client/PlaybackEngine.hpp"
 #include "svplus/client/VoiceClient.hpp"
+#include "platform/UpdateChecker.hpp"
 #include "samp/SampBridge.hpp"
 #include "svplus/common/Logger.hpp"
 #include "ui/D3D9Hook.hpp"
@@ -245,6 +246,113 @@ void drawGrabHandCursor(ImDrawList* fg, ImVec2 pos) noexcept {
     fg->AddRect(tMin, tMax, border, 2.0f, 0, 1.2f);
 }
 
+// Talk time and mute rings: green, yellow-green, yellow, amber, orange, red, blended smoothly (0 = start).
+ImU32 limitRingColor(float t) noexcept {
+    struct Stop {
+        float at;
+        float r, g, b;
+    };
+    static constexpr Stop kStops[] = {
+        {0.00f, 0x3F, 0xB9, 0x50}, // green
+        {0.35f, 0x9B, 0xCB, 0x3C}, // yellow-green
+        {0.55f, 0xF2, 0xD0, 0x3B}, // yellow
+        {0.72f, 0xEF, 0x9F, 0x27}, // amber
+        {0.86f, 0xE8, 0x6A, 0x33}, // orange
+        {1.00f, 0xE2, 0x4B, 0x4A}, // red
+    };
+    t = std::clamp(t, 0.0f, 1.0f);
+    for (std::size_t i = 1; i < std::size(kStops); ++i) {
+        if (t <= kStops[i].at) {
+            const Stop& a = kStops[i - 1];
+            const Stop& b = kStops[i];
+            const float u = (t - a.at) / (b.at - a.at);
+            return IM_COL32(static_cast<int>(a.r + (b.r - a.r) * u), static_cast<int>(a.g + (b.g - a.g) * u),
+                            static_cast<int>(a.b + (b.b - a.b) * u), 255);
+        }
+    }
+    return IM_COL32(0xE2, 0x4B, 0x4A, 255);
+}
+
+float limitRingRadius(float iconSize) noexcept { return iconSize * 0.56f; }
+float limitRingThickness(float iconSize) noexcept { return (std::max)(2.0f, iconSize * 0.08f); }
+
+// Room the ring takes around the icon centre (its outer edge, track included), shown or not.
+float limitRingOuterRadius(float iconSize) noexcept {
+    return limitRingRadius(iconSize) + (limitRingThickness(iconSize) + 1.0f) * 0.5f;
+}
+
+// Moves a box (top-left `pos`, `size`) the shortest way until no part of it is within `radius` of `c`.
+ImVec2 keepBoxOutsideCircle(ImVec2 pos, ImVec2 size, ImVec2 c, float radius) noexcept {
+    for (int i = 0; i < 64; ++i) {
+        const float qx = std::clamp(c.x, pos.x, pos.x + size.x);
+        const float qy = std::clamp(c.y, pos.y, pos.y + size.y);
+        float dx = qx - c.x;
+        float dy = qy - c.y;
+        const float d = std::sqrt(dx * dx + dy * dy);
+        if (d >= radius) {
+            break;
+        }
+        if (d < 0.001f) {
+            // The icon centre is inside the box: move the box the way its own centre lies (up by default).
+            dx = (pos.x + size.x * 0.5f) - c.x;
+            dy = (pos.y + size.y * 0.5f) - c.y;
+            const float len = std::sqrt(dx * dx + dy * dy);
+            if (len < 0.001f) {
+                dx = 0.0f;
+                dy = -1.0f;
+            } else {
+                dx /= len;
+                dy /= len;
+            }
+            pos.x += dx * (radius + size.x * 0.5f);
+            pos.y += dy * (radius + size.y * 0.5f);
+            continue;
+        }
+        const float push = (radius - d) + 0.5f;
+        pos.x += dx / d * push;
+        pos.y += dy / d * push;
+    }
+    return pos;
+}
+
+// With F11 open, a small four-arrow badge on the corner of what can be dragged (instead of a frame).
+void drawMoveBadge(ImDrawList* dl, ImVec2 at) noexcept {
+    if (!dl) {
+        return;
+    }
+    const float r = 7.5f;
+    const float a = r * 0.62f;
+    const float h = r * 0.30f;
+    const ImU32 ink = IM_COL32(240, 244, 250, 255);
+    dl->PushClipRectFullScreen();
+    dl->AddCircleFilled(at, r, IM_COL32(20, 26, 36, 225), 20);
+    dl->AddCircle(at, r, IM_COL32(225, 232, 242, 200), 20, 1.0f);
+    dl->AddLine(ImVec2(at.x - a + h, at.y), ImVec2(at.x + a - h, at.y), ink, 1.3f);
+    dl->AddLine(ImVec2(at.x, at.y - a + h), ImVec2(at.x, at.y + a - h), ink, 1.3f);
+    dl->AddTriangleFilled(ImVec2(at.x - a, at.y), ImVec2(at.x - a + h, at.y - h), ImVec2(at.x - a + h, at.y + h), ink);
+    dl->AddTriangleFilled(ImVec2(at.x + a, at.y), ImVec2(at.x + a - h, at.y + h), ImVec2(at.x + a - h, at.y - h), ink);
+    dl->AddTriangleFilled(ImVec2(at.x, at.y - a), ImVec2(at.x + h, at.y - a + h), ImVec2(at.x - h, at.y - a + h), ink);
+    dl->AddTriangleFilled(ImVec2(at.x, at.y + a), ImVec2(at.x - h, at.y + a - h), ImVec2(at.x + h, at.y + a - h), ink);
+    dl->PopClipRect();
+}
+
+// Ring around the microphone icon: a faint track and an arc clockwise from the top, `fill` of the way.
+void drawLimitRing(ImDrawList* dl, ImVec2 center, float iconSize, float fill, ImU32 color) noexcept {
+    if (!dl) {
+        return;
+    }
+    const float r = limitRingRadius(iconSize);
+    const float thick = limitRingThickness(iconSize);
+    dl->PushClipRectFullScreen();
+    dl->AddCircle(center, r, IM_COL32(0, 0, 0, 110), 48, thick + 1.0f);
+    if (fill > 0.002f) {
+        constexpr float kTop = -1.5707963f;
+        dl->PathArcTo(center, r, kTop, kTop + 6.2831853f * (std::min)(fill, 1.0f), 48);
+        dl->PathStroke(color, 0, thick);
+    }
+    dl->PopClipRect();
+}
+
 bool updateHudDragCursor(bool menuOpen, bool& draggingFlag) noexcept {
     if (!menuOpen) {
         draggingFlag = false;
@@ -385,6 +493,7 @@ void HudOverlay::render(config::ClientConfig& cfg,
     if (!samp.isConnected() || samp.isGameMenuOpen() || samp.isScoreboardOpen()) {
         draggingMicro_ = false;
         draggingSpeakerList_ = false;
+        draggingChannelBox_ = false;
         prevMenuOpen_ = menuOpen;
         return;
     }
@@ -403,6 +512,11 @@ void HudOverlay::render(config::ClientConfig& cfg,
     } else {
         draggingMicro_ = false;
     }
+    if (cfg.showChannelBox) {
+        renderChannelBox(cfg, loc, menuOpen, dirty);
+    } else {
+        draggingChannelBox_ = false;
+    }
     if (cfg.showSpeakerList) {
         renderSpeakerList(cfg, loc, textures, speakers, menuOpen, dirty);
     } else {
@@ -411,11 +525,51 @@ void HudOverlay::render(config::ClientConfig& cfg,
     if (cfg.showOverheadIcons) {
         renderOverhead3DIcons(cfg, textures, speakers);
     }
+    renderUpdateNotice(cfg, loc, menuOpen);
 
     prevMenuOpen_ = menuOpen;
     if (dirty) {
         outConfigDirty = true;
     }
+}
+
+void HudOverlay::renderUpdateNotice(const config::ClientConfig& cfg, const Localization& loc, bool menuOpen) {
+    constexpr float kShowSeconds = 12.0f;
+    if (updateNoticeDone_) {
+        return;
+    }
+    auto& updater = platform::UpdateChecker::instance();
+    const auto& samp = samp::SampBridge::instance();
+    const auto now = std::chrono::steady_clock::now();
+    if (updateNoticeStart_.time_since_epoch().count() == 0) {
+        if (!updater.updateAvailable() || !samp.isLocalPlayerSpawned() || menuOpen) {
+            return;
+        }
+        updateNoticeStart_ = now;
+    }
+    const float t = std::chrono::duration<float>(now - updateNoticeStart_).count();
+    if (t >= kShowSeconds || menuOpen) {
+        updateNoticeDone_ = true; // opening F11 shows the full notice with its buttons
+        return;
+    }
+    const float alpha = std::clamp((std::min)(t / 0.4f, (kShowSeconds - t) / 1.0f), 0.0f, 1.0f);
+    char text[192];
+    std::snprintf(text, sizeof(text), loc.tr(TextKey::UpdateHudNoticeFmt), updater.latestVersion().c_str(),
+                  config::formatVirtualKeyName(cfg.menuHotkey).c_str());
+    const auto& io = ImGui::GetIO();
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.06f), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+    ImGui::SetNextWindowBgAlpha(0.72f * alpha);
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 8.0f));
+    constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                        ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings |
+                                        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+    if (ImGui::Begin("##SvPlusUpdateNotice", nullptr, kFlags)) {
+        ImGui::TextColored(ImVec4(0.96f, 0.80f, 0.28f, 1.0f), "%s", text);
+    }
+    ImGui::End();
+    ImGui::PopStyleVar(3);
 }
 
 void HudOverlay::renderMicroIcon(config::ClientConfig& cfg,
@@ -462,12 +616,9 @@ void HudOverlay::renderMicroStatusWithState(config::ClientConfig& cfg,
         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
         ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
         ImGuiWindowFlags_NoSavedSettings;
+    flags |= ImGuiWindowFlags_NoBackground; // with F11 open a move badge marks it, no frame
     if (!menuOpen) {
-        flags |= ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground;
-    } else {
-        ImGui::SetNextWindowBgAlpha(0.35f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
-        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.85f, 0.89f, 0.96f, 0.40f));
+        flags |= ImGuiWindowFlags_NoInputs;
     }
 
     if (ImGui::Begin("##SvPlusMicroIcon", nullptr, flags)) {
@@ -485,6 +636,90 @@ void HudOverlay::renderMicroStatusWithState(config::ClientConfig& cfg,
 
             if (tex) {
                 drawIconWithMipFilter(tex, ImVec2(iconSize, iconSize), device);
+                {
+                    const ImVec2 iMin = ImGui::GetItemRectMin();
+                    const ImVec2 iMax = ImGui::GetItemRectMax();
+                    microIconMinX_ = iMin.x;
+                    microIconMinY_ = iMin.y;
+                    microIconMaxX_ = iMax.x;
+                    microIconMaxY_ = iMax.y;
+                    microIconFrame_ = ImGui::GetFrameCount();
+                }
+                {
+                    // Talk time cap (1.8.0+ servers): while you talk, a ring fills from the first moment to
+                    // the cap, green to red. During a timed server mute the ring empties until the mute
+                    // ends, red back to green.
+                    const auto& voiceCl = net::VoiceClient::instance();
+                    const ImVec2 iMin = ImGui::GetItemRectMin();
+                    const ImVec2 iMax = ImGui::GetItemRectMax();
+                    const ImVec2 center((iMin.x + iMax.x) * 0.5f, (iMin.y + iMax.y) * 0.5f);
+                    ImDrawList* rdl = ImGui::GetWindowDrawList();
+                    const std::uint32_t limitMs = voiceCl.talkLimitMs();
+                    const auto nowTp = std::chrono::steady_clock::now();
+                    if (limitMs > 0u && transmitting && !micMuted) {
+                        if (talkCapStart_.time_since_epoch().count() == 0) {
+                            talkCapStart_ = nowTp;
+                        }
+                        const float elapsed = std::chrono::duration<float, std::milli>(nowTp - talkCapStart_).count();
+                        const float frac = std::clamp(elapsed / static_cast<float>(limitMs), 0.0f, 1.0f);
+                        drawLimitRing(rdl, center, iconSize, frac, limitRingColor(frac));
+                    } else {
+                        talkCapStart_ = {};
+                    }
+                    if (audio::CaptureEngine::instance().isServerMuted()) {
+                        const std::uint32_t leftMs = voiceCl.muteRemainingMs();
+                        const std::uint32_t totalMs = voiceCl.muteTotalMs();
+                        if (leftMs > 0u && totalMs > 0u) {
+                            const float left = std::clamp(static_cast<float>(leftMs) / static_cast<float>(totalMs), 0.0f, 1.0f);
+                            drawLimitRing(rdl, center, iconSize, left, limitRingColor(left));
+                        }
+                    }
+                }
+                // Voice detection: a small badge says whether it waits for speech, transmits, is
+                // paused (a key held by hand, or the game paused) or still needs a key. Nothing in other modes.
+                const auto& capture = audio::CaptureEngine::instance();
+                const auto& voice = net::VoiceClient::instance();
+                if (!micMuted && cfg.talkMode == config::TalkMode::VoiceActivation && voice.isAllowVoiceDetection() &&
+                    voice.isVoiceConnected()) {
+                    enum class Badge { Armed, Detected, Paused, NeedKey };
+                    Badge badge = Badge::Armed;
+                    if (capture.voiceActivationKeyInUse() == 0u) {
+                        badge = Badge::NeedKey;
+                    } else if (capture.voiceDetectionPaused()) {
+                        badge = Badge::Paused;
+                    } else if (transmitting && capture.voiceDetected()) {
+                        badge = Badge::Detected;
+                    }
+                    const ImVec2 iconMax = ImGui::GetItemRectMax();
+                    const float r = iconSize * 0.19f;
+                    const ImVec2 c(iconMax.x - r * 1.1f, iconMax.y - r * 1.1f);
+                    const float u = r / 46.0f; // badge drawn on a 46-unit radius
+                    ImU32 fill = IM_COL32(0x5D, 0xCA, 0xA5, 255);
+                    ImU32 ink = IM_COL32(0x04, 0x34, 0x2C, 255);
+                    if (badge == Badge::Detected) {
+                        fill = IM_COL32(0x97, 0xC4, 0x59, 255);
+                        ink = IM_COL32(0x17, 0x34, 0x04, 255);
+                    } else if (badge == Badge::Paused || badge == Badge::NeedKey) {
+                        fill = IM_COL32(0xEF, 0x9F, 0x27, 255);
+                        ink = IM_COL32(0x41, 0x24, 0x02, 255);
+                    }
+                    ImDrawList* dl = ImGui::GetWindowDrawList();
+                    dl->AddCircleFilled(c, r, fill, 24);
+                    dl->AddCircle(c, r, IM_COL32(0x26, 0x26, 0x26, 255), 24, (std::max)(1.0f, 9.0f * u));
+                    const float w = (std::max)(1.5f, 10.0f * u);
+                    const auto bar = [&](float dx, float halfH) {
+                        dl->AddLine(ImVec2(c.x + dx * u, c.y - halfH * u), ImVec2(c.x + dx * u, c.y + halfH * u), ink, w);
+                    };
+                    switch (badge) {
+                        case Badge::Armed:    bar(-20.0f, 8.0f); bar(0.0f, 18.0f); bar(20.0f, 8.0f); break;
+                        case Badge::Detected: bar(-20.0f, 14.0f); bar(0.0f, 24.0f); bar(20.0f, 14.0f); break;
+                        case Badge::Paused:   bar(-12.0f, 18.0f); bar(12.0f, 18.0f); break;
+                        case Badge::NeedKey:
+                            dl->AddLine(ImVec2(c.x, c.y - 22.0f * u), ImVec2(c.x, c.y + 4.0f * u), ink, w * 1.2f);
+                            dl->AddCircleFilled(ImVec2(c.x, c.y + 20.0f * u), 7.0f * u, ink, 12);
+                            break;
+                    }
+                }
             } else {
                 ImGui::TextColored(
                     transmitting ? ImVec4(0.2f, 0.9f, 0.4f, 1.0f) : ImVec4(0.8f, 0.8f, 0.8f, 1.0f),
@@ -514,13 +749,149 @@ void HudOverlay::renderMicroStatusWithState(config::ClientConfig& cfg,
             if (wasDrag && !draggingMicro_) {
                 SVPLUS_LOG_INF_CAT("ui", "HUD micro icon moved to (%.4f, %.4f)", cfg.microIconX, cfg.microIconY);
             }
+            const ImVec2 badgeAt = (microIconFrame_ == ImGui::GetFrameCount())
+                ? ImVec2(microIconMinX_ + 5.0f, microIconMinY_ + 5.0f)
+                : ImVec2(ImGui::GetWindowPos().x + 8.0f, ImGui::GetWindowPos().y + 8.0f);
+            drawMoveBadge(ImGui::GetWindowDrawList(), badgeAt);
         }
     }
     ImGui::End();
-    if (menuOpen) {
-        ImGui::PopStyleColor();
-        ImGui::PopStyleVar();
+}
+
+void HudOverlay::renderChannelBox(config::ClientConfig& cfg, const Localization& loc, bool menuOpen, bool& dirty) {
+    const auto& capture = audio::CaptureEngine::instance();
+    const auto& voice = net::VoiceClient::instance();
+    const ImU32 sepCol = IM_COL32(200, 200, 200, 255);
+    std::vector<ColoredSegment> segs;
+    if (capture.isTransmitting() && voice.isServerPlus()) {
+        if (const auto streams = voice.localSpeakerStreamsSnapshot()) {
+            for (const auto& tag : *streams) {
+                if (!isLocalStreamTagVisible(tag, {})) {
+                    continue;
+                }
+                if (!segs.empty()) {
+                    segs.push_back({" \xC2\xB7 ", sepCol}); // middle dot between channels
+                }
+                segs.push_back({tag.name, argbToImU32FullAlpha(tag.color)});
+            }
+        }
     }
+    if (segs.empty()) {
+        if (!menuOpen) {
+            draggingChannelBox_ = false;
+            return;
+        }
+        // F11 open: a sample so the box can be seen, styled and dragged.
+        segs.push_back({loc.tr(TextKey::ChannelBoxPreview), IM_COL32(0xEE, 0xDD, 0x82, 255)});
+    }
+
+    const auto& io = ImGui::GetIO();
+    const float dispW = (std::max)(1.0f, io.DisplaySize.x);
+    const float dispH = (std::max)(1.0f, io.DisplaySize.y);
+
+    // The microphone icon this frame (or where it would be when hidden) and the ring's room around it:
+    // the box always stays outside it, with a small fixed gap, ring shown or not, 360 degrees around.
+    float mMinX = 0.0f;
+    float mMinY = 0.0f;
+    float mMaxX = 0.0f;
+    float mMaxY = 0.0f;
+    if (microIconFrame_ == ImGui::GetFrameCount()) {
+        mMinX = microIconMinX_;
+        mMinY = microIconMinY_;
+        mMaxX = microIconMaxX_;
+        mMaxY = microIconMaxY_;
+    } else {
+        bool unused = false;
+        const float iconSz = 42.0f * std::clamp(cfg.microIconScale, config::kMinMicroIconScale, config::kMaxMicroIconScale);
+        float fx = cfg.microIconX;
+        float fy = cfg.microIconY;
+        const ImVec2 pad = ImGui::GetStyle().WindowPadding;
+        mMinX = std::clamp(config::resolveHudAxisFraction(fx, dispW, config::kDefaultMicroIconX, unused) * dispW, 0.0f, dispW) + pad.x;
+        mMinY = std::clamp(config::resolveHudAxisFraction(fy, dispH, config::kDefaultMicroIconY, unused) * dispH, 0.0f, dispH) + pad.y;
+        mMaxX = mMinX + iconSz;
+        mMaxY = mMinY + iconSz;
+    }
+    const float micSize = (std::max)(1.0f, mMaxX - mMinX);
+    const ImVec2 micCenter((mMinX + mMaxX) * 0.5f, (mMinY + mMaxY) * 0.5f);
+    const float keepOut = limitRingOuterRadius(micSize) + (std::max)(3.0f, micSize * 0.07f);
+
+    const bool anchored = cfg.channelBoxX < 0.0f || cfg.channelBoxY < 0.0f;
+    // In its default place and scale the box grows and shrinks with the microphone icon.
+    const bool defaultScale = std::fabs(cfg.channelBoxScale - config::kDefaultSpeakerListScale) < 0.005f;
+    const float micRatio = std::clamp(cfg.microIconScale, config::kMinMicroIconScale, config::kMaxMicroIconScale) /
+                           config::kDefaultMicroIconScale;
+    const float scale = (anchored && defaultScale)
+        ? std::clamp(config::kDefaultSpeakerListScale * micRatio, 0.5f, config::kMaxSpeakerListScale)
+        : std::clamp(cfg.channelBoxScale, config::kMinSpeakerListScale, config::kMaxSpeakerListScale);
+    const float boxW = channelBoxW_ > 0.0f ? channelBoxW_ : 90.0f * scale;
+    const float boxH = channelBoxH_ > 0.0f ? channelBoxH_ : 26.0f * scale;
+
+    ImVec2 targetPos{};
+    if (anchored) {
+        // Centred above the ring's room; below it when there is no room above.
+        float y = micCenter.y - keepOut - boxH;
+        if (y < 0.0f) {
+            y = micCenter.y + keepOut;
+        }
+        targetPos = ImVec2(std::clamp(micCenter.x - boxW * 0.5f, 0.0f, (std::max)(0.0f, dispW - boxW)),
+                           std::clamp(y, 0.0f, (std::max)(0.0f, dispH - boxH)));
+    } else {
+        const float fracX = config::resolveHudAxisFraction(cfg.channelBoxX, dispW, 0.5f, dirty);
+        const float fracY = config::resolveHudAxisFraction(cfg.channelBoxY, dispH, 0.5f, dirty);
+        targetPos = ImVec2(std::clamp(fracX * dispW, 0.0f, (std::max)(0.0f, dispW - 40.0f)),
+                           std::clamp(fracY * dispH, 0.0f, (std::max)(0.0f, dispH - 24.0f)));
+    }
+    targetPos = keepBoxOutsideCircle(targetPos, ImVec2(boxW, boxH), micCenter, keepOut);
+    const bool applyPosNow = !menuOpen || forceResetChannelBoxPos_ || (menuOpen && !prevMenuOpen_) ||
+                             (anchored && !draggingChannelBox_);
+    forceResetChannelBoxPos_ = false;
+    ImGui::SetNextWindowPos(targetPos, applyPosNow ? ImGuiCond_Always : ImGuiCond_Once);
+
+    const int bgOpacity = std::clamp(cfg.channelBoxBgOpacity, 0, 100);
+    ImGui::SetNextWindowBgAlpha(static_cast<float>(bgOpacity) / 100.0f);
+    ImGuiWindowFlags flags =
+        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+        ImGuiWindowFlags_NoSavedSettings;
+    if (!menuOpen) {
+        flags |= ImGuiWindowFlags_NoInputs;
+    }
+    if (bgOpacity == 0) {
+        flags |= ImGuiWindowFlags_NoBackground;
+    }
+    const ImVec2 basePad = ImGui::GetStyle().WindowPadding;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(basePad.x * 0.5f, basePad.y * 0.5f)); // text close to the edges
+    if (ImGui::Begin("##SvPlusChannelBox", nullptr, flags)) {
+        const bool wasDrag = draggingChannelBox_;
+        updateHudDragCursor(menuOpen, draggingChannelBox_);
+        ImGui::SetWindowFontScale(scale);
+        drawSpeakerListRow(nullptr, D3D9Hook::instance().device(), scale, segs);
+        ImVec2 winPos = ImGui::GetWindowPos();
+        const ImVec2 winSize = ImGui::GetWindowSize();
+        // Never inside the ring's room, also while it is being dragged or the icon moves into it.
+        const ImVec2 outside = keepBoxOutsideCircle(winPos, winSize, micCenter, keepOut);
+        if (std::fabs(outside.x - winPos.x) > 0.5f || std::fabs(outside.y - winPos.y) > 0.5f) {
+            ImGui::SetWindowPos(outside);
+            winPos = outside;
+        }
+        channelBoxW_ = winSize.x;
+        channelBoxH_ = winSize.y;
+        if (menuOpen) {
+            const bool moved = std::fabs(winPos.x - targetPos.x) > 1.0f || std::fabs(winPos.y - targetPos.y) > 1.0f;
+            // Dragging it leaves the place above the microphone; Reset position brings it back.
+            if (moved && (!anchored || draggingChannelBox_)) {
+                cfg.channelBoxX = std::clamp(winPos.x / dispW, 0.0f, 1.0f);
+                cfg.channelBoxY = std::clamp(winPos.y / dispH, 0.0f, 1.0f);
+                dirty = true;
+            }
+            if (wasDrag && !draggingChannelBox_) {
+                SVPLUS_LOG_INF_CAT("ui", "HUD channel box moved to (%.4f, %.4f)", cfg.channelBoxX, cfg.channelBoxY);
+            }
+            drawMoveBadge(ImGui::GetWindowDrawList(), winPos);
+        }
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
 }
 
 void HudOverlay::renderSpeakerList(config::ClientConfig& cfg,
@@ -730,6 +1101,7 @@ void HudOverlay::renderSpeakerListWithState(config::ClientConfig& cfg,
             if (wasDrag && !draggingSpeakerList_) {
                 SVPLUS_LOG_INF_CAT("ui", "HUD speaker list moved to (%.4f, %.4f)", cfg.speakerListX, cfg.speakerListY);
             }
+            drawMoveBadge(ImGui::GetWindowDrawList(), ImGui::GetWindowPos());
         }
     }
     ImGui::End();

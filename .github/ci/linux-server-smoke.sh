@@ -133,7 +133,9 @@ printf "%s\n" \
   "  SvStreamGetVoiceEffect(g);" \
   "  SvSetPlayerTalkModes(0, SV_TALK_MODE_TOGGLE | SV_TALK_MODE_VOICE);" \
   "  SvGetPlayerTalkModes(0);" \
-  "  printf(\"SmokeAPI natives=118\");" \
+  "  SvSetPlayerMaxTalkTime(0, 60000, 2000, SV_TRUE);" \
+  "  SvGetPlayerMaxTalkTime(0);" \
+  "  printf(\"SmokeAPI natives=120\");" \
   "  return 1;" \
   "}" \
   "public SV_VOID:OnPlayerVoiceReady(SV_UINT:playerid) {}" \
@@ -211,7 +213,9 @@ printf "%s\n" \
   "  SvStreamGetVoiceEffect(g);" \
   "  SvSetPlayerTalkModes(0, SV_TALK_MODE_TOGGLE | SV_TALK_MODE_VOICE);" \
   "  SvGetPlayerTalkModes(0);" \
-  "  printf(\"SmokeAPI natives=118\");" \
+  "  SvSetPlayerMaxTalkTime(0, 60000, 2000, SV_TRUE);" \
+  "  SvGetPlayerMaxTalkTime(0);" \
+  "  printf(\"SmokeAPI natives=120\");" \
   "  printf(\"SmokeDL stream=%d\", _:g);" \
   "  return 1;" \
   "}" \
@@ -298,8 +302,8 @@ run_order() {
     echo "ERROR: Found 'File or function is not found' in ${label} server_log.txt"
     exit 1
   fi
-  if ! grep -qF "SmokeAPI natives=118" "$rundir/server_log.txt"; then
-    echo "ERROR: Expected 'SmokeAPI natives=118' not found in ${label} server_log.txt"
+  if ! grep -qF "SmokeAPI natives=120" "$rundir/server_log.txt"; then
+    echo "ERROR: Expected 'SmokeAPI natives=120' not found in ${label} server_log.txt"
     exit 1
   fi
   if ! grep -q "$expected_log" "$rundir/server_log.txt"; then

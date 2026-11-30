@@ -717,12 +717,15 @@ void ConfigMenu::setOpen(bool open) noexcept {
     open_ = open;
     if (!open) {
         anyPopupOpenLastFrame_ = false;
+        textInputActiveLastFrame_ = false;
         closePopupOnNextFrame_ = false;
         volDragActive_         = false;
         capturingHotkey_ = false;
         capturingDeafenHotkey_ = false;
         deafenHotkeyMenuConflict_ = false;
         auto& capture = audio::CaptureEngine::instance();
+        capture.cancelVadCalibration(); // it never keeps the voice key away after the menu is gone
+        calResultKind_ = 0;
         if (capture.isMicMonitorEnabled()) {
             capture.setMicMonitorEnabled(false, "menu_closed");
         }
@@ -855,7 +858,12 @@ bool ConfigMenu::handleWindowMessage(UINT msg, WPARAM wParam, LPARAM lParam,
         return true;
     }
 
-    if (open_ && isKeyDownEvent && pressedVk == VK_ESCAPE) {
+    // Chat or a dialog open over the menu gets the keyboard (ESC closes it first), unless a text field of
+    // the menu is being edited.
+    const bool menuTyping = ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantTextInput;
+    const bool keysToGame = open_ && chatOrGameMenuOpen && !menuTyping;
+
+    if (open_ && isKeyDownEvent && pressedVk == VK_ESCAPE && !keysToGame) {
         const bool popupOpen =
             anyPopupOpenLastFrame_ ||
             (ImGui::GetCurrentContext() != nullptr && GImGui != nullptr && GImGui->OpenPopupStack.Size > 0);
@@ -867,6 +875,9 @@ bool ConfigMenu::handleWindowMessage(UINT msg, WPARAM wParam, LPARAM lParam,
         return true;
     }
 
+    if (keysToGame && (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_CHAR)) {
+        return false;
+    }
     return open_ && isMenuUiInputMessage(msg);
 }
 
@@ -1017,6 +1028,10 @@ void ConfigMenu::renderChromeHeader(const config::ClientConfig& cfg,
                 diagCol = ImVec4(0.95f, 0.42f, 0.42f, 1.0f);
                 std::snprintf(diagBuf, sizeof(diagBuf), "%s", loc.tr(TextKey::DiagNoVoiceServer));
                 break;
+            case VDS::ServerLinkLost:
+                diagCol = ImVec4(0.96f, 0.80f, 0.28f, 1.0f);
+                std::snprintf(diagBuf, sizeof(diagBuf), "%s", loc.tr(TextKey::DiagServerLinkLost));
+                break;
             case VDS::Idle:
             default:
                 diagCol = ImVec4(0.95f, 0.42f, 0.42f, 1.0f);
@@ -1037,6 +1052,7 @@ void ConfigMenu::renderChromeHeader(const config::ClientConfig& cfg,
                 udpBlockedMax,
                 loc.tr(TextKey::DiagNoVoiceServer),
                 loc.tr(TextKey::DiagIdle),
+                loc.tr(TextKey::DiagServerLinkLost),
             });
 
         ImGui::TextColored(ImVec4(1.0f, 1.0f, 1.0f, 1.0f), "%s", loc.tr(TextKey::StatusLabel));
@@ -1524,6 +1540,7 @@ void ConfigMenu::renderWithExtraTabs(config::ClientConfig& cfg,
     ImGui::End();
 
     anyPopupOpenLastFrame_ = (GImGui != nullptr && GImGui->OpenPopupStack.Size > 0);
+    textInputActiveLastFrame_ = ImGui::GetIO().WantTextInput;
     if (!keepOpen) {
         setOpen(false);
     }
@@ -1820,6 +1837,7 @@ void ConfigMenu::renderGeneralTab(config::ClientConfig& cfg,
     // -------------------------------------------------------------------------
     // Right Column: Speaker List HUD Controls & Fixed-Max Preview Box
     // -------------------------------------------------------------------------
+    float sepRightY = 0.0f;
     ImGui::SetCursorPos(ImVec2(startLocalX + rightStartOffset, startLocalY));
     ImGui::BeginGroup();
     {
@@ -1972,6 +1990,58 @@ void ConfigMenu::renderGeneralTab(config::ClientConfig& cfg,
         }
 
         ImGui::EndDisabled();
+
+        sepRightY = layout.columnSeparator();
+        if (ImGui::Checkbox(loc.tr(TextKey::ShowChannelBox), &cfg.showChannelBox) && !layout.measuring()) {
+            dirty = true;
+        }
+        if (!layout.measuring() && ImGui::IsItemHovered()) {
+            setWrappedTooltip(loc.tr(TextKey::ShowChannelBoxTip));
+        }
+        ImGui::BeginDisabled(!cfg.showChannelBox);
+        // Labels beside the sliders (not above) keep this section short enough for 768-pixel screens.
+        const char* chOpLbl = loc.tr(TextKey::ChannelBoxBgOpacity);
+        const char* chScLbl = loc.tr(TextKey::ChannelBoxScale);
+        const float chLblW = (std::max)(ImGui::CalcTextSize(chOpLbl).x, ImGui::CalcTextSize(chScLbl).x) +
+                             style.ItemSpacing.x * 2.0f;
+        const float chSliderW = layout.flexWidth(110.0f, 160.0f, chLblW + resetBtnReserve);
+        int chOpacity = std::clamp(cfg.channelBoxBgOpacity, 0, 100);
+        if (sliderIntWithArrows("##ChannelBoxOpacitySlider", chOpacity, 0, 100, 1, "%d%%",
+                                chSliderW, chOpLbl) && !layout.measuring()) {
+            if (chOpacity != cfg.channelBoxBgOpacity) {
+                cfg.channelBoxBgOpacity = chOpacity;
+                dirty = true;
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button((std::string(loc.tr(TextKey::ResetButton)) + "##ResetChannelBoxOpacity").c_str()) && !layout.measuring()) {
+            if (cfg.channelBoxBgOpacity != config::kDefaultChannelBoxBgOpacity) {
+                cfg.channelBoxBgOpacity = config::kDefaultChannelBoxBgOpacity;
+                dirty = true;
+            }
+            SVPLUS_LOG_INF_CAT("ui", "Clicked Reset ChannelBoxBgOpacity -> %d%%", cfg.channelBoxBgOpacity);
+        }
+        if (sliderFloatWithArrows("##ChannelBoxScaleSlider", cfg.channelBoxScale,
+                                  config::kMinSpeakerListScale, config::kMaxSpeakerListScale,
+                                  0.01f, "%.2fx", chSliderW, chScLbl) && !layout.measuring()) {
+            dirty = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button((std::string(loc.tr(TextKey::ResetButton)) + "##ResetChannelBoxScale").c_str()) && !layout.measuring()) {
+            if (cfg.channelBoxScale != config::kDefaultSpeakerListScale) {
+                cfg.channelBoxScale = config::kDefaultSpeakerListScale;
+                dirty = true;
+            }
+            SVPLUS_LOG_INF_CAT("ui", "Clicked Reset ChannelBoxScale -> %.2f", cfg.channelBoxScale);
+        }
+        if (ImGui::Button(loc.tr(TextKey::ResetChannelBoxPosition)) && !layout.measuring()) {
+            cfg.channelBoxX = -1.0f;
+            cfg.channelBoxY = -1.0f;
+            HudOverlay::instance().requestResetChannelBoxPosition();
+            dirty = true;
+            SVPLUS_LOG_INF_CAT("ui", "Clicked Reset ChannelBoxPosition (above the microphone)");
+        }
+        ImGui::EndDisabled();
         if (extraRight) {
             extraRight(layout);
         }
@@ -2001,6 +2071,7 @@ void ConfigMenu::renderGeneralTab(config::ClientConfig& cfg,
         const float sepWidth  = (std::max)(0.0f, divScreenX - sepStartX);
         layout.drawColumnSeparatorLine(sepStartX, sepY1, sepWidth);
         layout.drawColumnSeparatorLine(sepStartX, sepY2, sepWidth);
+        layout.drawColumnSeparatorLine(divScreenX + colGap * 0.5f, sepRightY, rightSize.x);
     }
 
     ImGui::SetCursorPos(ImVec2(startLocalX, startLocalY + colMaxH));
@@ -2161,30 +2232,10 @@ void ConfigMenu::renderMicrophoneTabWithState(config::ClientConfig& cfg,
 
 namespace {
 
-// Channels each key opens: what this session learned, and for keys not used yet the channels
-// remembered for this server from earlier sessions.
-std::vector<net::KeyStreamInfo> effectiveKeyStreams(const config::ClientConfig& cfg) {
-    std::vector<net::KeyStreamInfo> keys = net::VoiceClient::instance().keyStreamsSnapshot();
-    for (const auto& saved : cfg.voiceKeyChannelsFor(samp::SampBridge::instance().getServerEndpointKey())) {
-        auto it = std::find_if(keys.begin(), keys.end(), [&](const net::KeyStreamInfo& k) { return k.vk == saved.vk; });
-        if (it != keys.end() && it->state != net::KeyStreamInfo::State::Unknown) {
-            continue;
-        }
-        net::KeyStreamInfo remembered{saved.vk,
-                                      saved.noStream ? net::KeyStreamInfo::State::NoStream
-                                                     : net::KeyStreamInfo::State::Streams,
-                                      {}, {}};
-        for (const auto& ch : saved.channels) {
-            remembered.streams.push_back(net::LocalSpeakerStreamTag{0u, ch.color, ch.name, ch.kind});
-            remembered.lastUse.push_back(0u);
-        }
-        if (it != keys.end()) {
-            *it = std::move(remembered);
-        } else {
-            keys.push_back(std::move(remembered));
-        }
-    }
-    return keys;
+// Channels each key opens: learned in this session, else the server's key bindings, else what was
+// remembered for this server (seeded from [voice_key_channels] when the server changes).
+std::vector<net::KeyStreamInfo> effectiveKeyStreams(const config::ClientConfig&) {
+    return net::VoiceClient::instance().keyStreamsSnapshot();
 }
 
 } // namespace
@@ -2271,13 +2322,139 @@ void ConfigMenu::renderMicrophoneTabWithLayout(config::ClientConfig& cfg,
         ImGui::SetTooltip("%s", loc.tr(TextKey::TalkModeDisabledByServerTip));
     }
 
+    if (layout.visible(effectiveModeIdx == 0)) {
+        ImGui::Indent(12.0f);
+        const char* pttLbl = loc.tr(TextKey::PttReleaseDelay);
+        const char* pttResetLbl = loc.tr(TextKey::ResetButton);
+        const float pttResetW =
+            style.ItemSpacing.x + ImGui::CalcTextSize(pttResetLbl).x + style.FramePadding.x * 2.0f;
+        float pttSec = static_cast<float>(cfg.pttReleaseDelayMs) / 1000.0f;
+        if (sliderFloatWithArrows("##PttReleaseDelay", pttSec, 0.0f,
+                                  static_cast<float>(kMaxPttReleaseDelayMs) / 1000.0f, 0.01f, "%.2f s",
+                                  fitRowItemWidth(pttLbl, pttResetW), pttLbl) &&
+            !layout.measuring()) {
+            cfg.pttReleaseDelayMs = std::clamp(static_cast<int>(std::lround(pttSec * 1000.0f)), 0, kMaxPttReleaseDelayMs);
+            dirty = true;
+        }
+        if (!layout.measuring() && ImGui::IsItemHovered()) {
+            setWrappedTooltip(loc.tr(TextKey::PttReleaseDelayTip));
+        }
+        ImGui::SameLine();
+        if (ImGui::Button((std::string(pttResetLbl) + "##ResetPttReleaseDelay").c_str()) && !layout.measuring()) {
+            if (cfg.pttReleaseDelayMs != kDefaultPttReleaseDelayMs) {
+                cfg.pttReleaseDelayMs = kDefaultPttReleaseDelayMs;
+                dirty = true;
+            }
+            SVPLUS_LOG_INF_CAT("ui", "Clicked Reset PttReleaseDelay -> %d ms", cfg.pttReleaseDelayMs);
+        }
+        ImGui::Unindent(12.0f);
+    }
+
     if (layout.visible(effectiveModeIdx == 2)) {
         ImGui::Indent(12.0f);
+        const char* vadResetLbl = loc.tr(TextKey::ResetButton);
+        const float vadResetBtnW =
+            style.ItemSpacing.x + ImGui::CalcTextSize(vadResetLbl).x + style.FramePadding.x * 2.0f;
+        // Calibration: its button shows the steps and the result, at a fixed width so the row never moves.
+        const int calPhase = capture.vadCalibrationPhase();
+        if (!layout.measuring()) {
+            if (calPhase == audio::CaptureEngine::kVadCalDone) {
+                calShownResult_ = capture.vadCalibrationResult();
+                if (calShownResult_ >= 0 && cfg.voiceActivationSensitivity != calShownResult_) {
+                    cfg.voiceActivationSensitivity = calShownResult_;
+                    dirty = true;
+                }
+                calResultKind_ = 1;
+                calResultUntil_ = ImGui::GetTime() + 3.0;
+                capture.acknowledgeVadCalibration();
+            } else if (calPhase == audio::CaptureEngine::kVadCalNoVoice) {
+                calResultKind_ = 2;
+                calResultUntil_ = ImGui::GetTime() + 3.0;
+                capture.acknowledgeVadCalibration();
+            }
+        }
+        char calSilence[64];
+        char calSpeak[64];
+        char calDone[64];
+        std::snprintf(calSilence, sizeof(calSilence), loc.tr(TextKey::VadCalibrateSilenceFmt), 3);
+        std::snprintf(calSpeak, sizeof(calSpeak), loc.tr(TextKey::VadCalibrateSpeakFmt), 4);
+        std::snprintf(calDone, sizeof(calDone), loc.tr(TextKey::VadCalibrateDoneFmt), 100);
+        float calTextW = ImGui::CalcTextSize(loc.tr(TextKey::VadCalibrate)).x;
+        for (const char* s : {static_cast<const char*>(calSilence), static_cast<const char*>(calSpeak),
+                              static_cast<const char*>(calDone), loc.tr(TextKey::VadCalibrateFailed)}) {
+            calTextW = (std::max)(calTextW, ImGui::CalcTextSize(s).x);
+        }
+        const float calBtnW = calTextW + style.FramePadding.x * 2.0f;
         const char* sensLbl = loc.tr(TextKey::VoiceActivationSensitivity);
         if (sliderIntWithArrows("##VoiceActivationSensitivity", cfg.voiceActivationSensitivity, 0, 100, 1, "%d",
-                                fitRowItemWidth(sensLbl, 0.0f), sensLbl) &&
+                                fitRowItemWidth(sensLbl, vadResetBtnW + style.ItemSpacing.x + calBtnW), sensLbl) &&
             !layout.measuring()) {
             dirty = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button((std::string(vadResetLbl) + "##ResetVoiceActivationSensitivity").c_str()) &&
+            !layout.measuring()) {
+            if (cfg.voiceActivationSensitivity != kDefaultVoiceActivationSensitivity) {
+                cfg.voiceActivationSensitivity = kDefaultVoiceActivationSensitivity;
+                dirty = true;
+            }
+            SVPLUS_LOG_INF_CAT("ui", "Clicked Reset VoiceActivationSensitivity -> %d", cfg.voiceActivationSensitivity);
+        }
+        {
+            const int phaseNow = capture.vadCalibrationPhase();
+            const bool running = phaseNow == audio::CaptureEngine::kVadCalSilence ||
+                                 phaseNow == audio::CaptureEngine::kVadCalSpeech;
+            char calLabel[96];
+            if (phaseNow == audio::CaptureEngine::kVadCalSilence) {
+                std::snprintf(calLabel, sizeof(calLabel), loc.tr(TextKey::VadCalibrateSilenceFmt),
+                              (std::max)(1, capture.vadCalibrationSecondsLeft()));
+            } else if (phaseNow == audio::CaptureEngine::kVadCalSpeech) {
+                std::snprintf(calLabel, sizeof(calLabel), loc.tr(TextKey::VadCalibrateSpeakFmt),
+                              (std::max)(1, capture.vadCalibrationSecondsLeft()));
+            } else if (calResultKind_ == 1 && ImGui::GetTime() < calResultUntil_) {
+                std::snprintf(calLabel, sizeof(calLabel), loc.tr(TextKey::VadCalibrateDoneFmt), calShownResult_);
+            } else if (calResultKind_ == 2 && ImGui::GetTime() < calResultUntil_) {
+                std::snprintf(calLabel, sizeof(calLabel), "%s", loc.tr(TextKey::VadCalibrateFailed));
+            } else {
+                std::snprintf(calLabel, sizeof(calLabel), "%s", loc.tr(TextKey::VadCalibrate));
+            }
+            ImGui::SameLine();
+            if (ImGui::Button((std::string(calLabel) + "###VadCalibrate").c_str(), ImVec2(calBtnW, 0.0f)) &&
+                !layout.measuring()) {
+                if (running) {
+                    capture.cancelVadCalibration();
+                    SVPLUS_LOG_INF_CAT("ui", "Clicked Calibrate voice detection (cancel)");
+                } else {
+                    calResultKind_ = 0;
+                    capture.startVadCalibration();
+                    SVPLUS_LOG_INF_CAT("ui", "Clicked Calibrate voice detection");
+                }
+            }
+            if (!layout.measuring() && ImGui::IsItemHovered()) {
+                setWrappedTooltip(loc.tr(TextKey::VadCalibrateTip));
+            }
+        }
+        const char* holdLbl = loc.tr(TextKey::VoiceActivationHold);
+        float holdSec = static_cast<float>(cfg.voiceActivationHoldMs) / 1000.0f;
+        if (sliderFloatWithArrows("##VoiceActivationHold", holdSec,
+                                  static_cast<float>(kMinVoiceActivationHoldMs) / 1000.0f,
+                                  static_cast<float>(kMaxVoiceActivationHoldMs) / 1000.0f, 0.01f, "%.2f s",
+                                  fitRowItemWidth(holdLbl, vadResetBtnW), holdLbl) &&
+            !layout.measuring()) {
+            cfg.voiceActivationHoldMs = std::clamp(static_cast<int>(std::lround(holdSec * 1000.0f)),
+                                                   kMinVoiceActivationHoldMs, kMaxVoiceActivationHoldMs);
+            dirty = true;
+        }
+        if (!layout.measuring() && ImGui::IsItemHovered()) {
+            setWrappedTooltip(loc.tr(TextKey::VoiceActivationHoldTip));
+        }
+        ImGui::SameLine();
+        if (ImGui::Button((std::string(vadResetLbl) + "##ResetVoiceActivationHold").c_str()) && !layout.measuring()) {
+            if (cfg.voiceActivationHoldMs != kDefaultVoiceActivationHoldMs) {
+                cfg.voiceActivationHoldMs = kDefaultVoiceActivationHoldMs;
+                dirty = true;
+            }
+            SVPLUS_LOG_INF_CAT("ui", "Clicked Reset VoiceActivationHold -> %d ms", cfg.voiceActivationHoldMs);
         }
 
         // The player picks the key per server (no automatic pick: with several channels it would
@@ -2623,10 +2800,47 @@ void ConfigMenu::renderMicrophoneTabWithLayout(config::ClientConfig& cfg,
     }
 
     ImGui::Spacing();
-    ImGui::Text("%s:", loc.tr(TextKey::MicroTestLevel));
-    const float meterW = layout.flexWidth(140.0f, 300.0f, 0.0f);
-    ImGui::SetNextItemWidth(meterW);
-    ImGui::ProgressBar(layout.measuring() ? 0.0f : capture.currentInputLevel(), ImVec2(meterW, 18.0f));
+    {
+        const float meterW = layout.flexWidth(140.0f, 300.0f, 0.0f);
+        const float level = layout.measuring() ? 0.0f : capture.currentInputLevel();
+        // Voice detection: a dB scale (-60 .. 0 dBFS) so its threshold has room, a mark on that
+        // threshold, and green while speech is detected. Otherwise the plain level as before.
+        const bool voiceMeter = !layout.measuring() && effectiveModeIdx == 2;
+        float frac = level;
+        char overlay[32]{};
+        if (voiceMeter) {
+            const float rms = level / 3.2f; // currentInputLevel() = RMS * 3.2
+            const float db = rms > 0.0f ? 20.0f * std::log10(rms) : -100.0f;
+            frac = std::clamp((db + 60.0f) / 60.0f, 0.0f, 1.0f);
+            if (db > -100.0f) {
+                std::snprintf(overlay, sizeof(overlay), "%.0f dB", (std::max)(db, -60.0f));
+            }
+            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, capture.voiceDetected()
+                                                               ? ImVec4(0.32f, 0.85f, 0.45f, 1.0f)
+                                                               : ImVec4(0.55f, 0.60f, 0.68f, 1.0f));
+        }
+        const float barY = ImGui::GetCursorPosY();
+        ImGui::ProgressBar(frac, ImVec2(meterW, 18.0f), voiceMeter ? overlay : nullptr);
+        if (voiceMeter) {
+            ImGui::PopStyleColor();
+            const float thresholdDb = audio::VoiceActivityGate::levelThresholdForSensitivity(cfg.voiceActivationSensitivity);
+            const float markFrac = std::clamp((thresholdDb + 60.0f) / 60.0f, 0.0f, 1.0f);
+            const ImVec2 mn = ImGui::GetItemRectMin();
+            const ImVec2 mx = ImGui::GetItemRectMax();
+            const float x = mn.x + (mx.x - mn.x) * markFrac;
+            const ImU32 markCol = IM_COL32(245, 180, 60, 255);
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddLine(ImVec2(x, mn.y - 2.0f), ImVec2(x, mx.y + 2.0f), markCol, 2.0f);
+            dl->AddTriangleFilled(ImVec2(x - 5.0f, mn.y - 6.0f), ImVec2(x + 5.0f, mn.y - 6.0f), ImVec2(x, mn.y), markCol);
+            if (ImGui::IsItemHovered()) {
+                setWrappedTooltip(loc.tr(TextKey::MicroLevelVoiceTip));
+            }
+        }
+        ImGui::SameLine(0.0f, style.ItemSpacing.x);
+        // Centered on the bar (text on a framed line is drawn FramePadding.y lower).
+        ImGui::SetCursorPosY(barY + (18.0f - ImGui::GetTextLineHeight()) * 0.5f - style.FramePadding.y);
+        ImGui::TextUnformatted(loc.tr(TextKey::MicroTestLevel));
+    }
 
     ImGui::Spacing();
     const bool micReadyForMonitor = cfg.microEnable && capture.hasMicrophone();

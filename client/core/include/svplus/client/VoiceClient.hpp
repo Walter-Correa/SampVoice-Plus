@@ -17,6 +17,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace svplus::client::net {
@@ -48,6 +49,9 @@ struct KeyStreamInfo {
     State                              state{State::Unknown};
     std::vector<LocalSpeakerStreamTag> streams{};
     std::vector<std::uint64_t>         lastUse{}; // per stream, press counter when last opened
+    // Where it comes from: 0 = the key was used in this session, 1 = the server's SvBindKeyToStream
+    // bindings, 2 = remembered from an earlier session (setRememberedKeyStreams).
+    std::uint8_t                       source{0};
 };
 
 enum class VoiceDiagnosticState : std::uint8_t {
@@ -59,7 +63,8 @@ enum class VoiceDiagnosticState : std::uint8_t {
     ConnectedNoMic,         // Voice connected, no microphone enabled/available
     ConnectedMuted,         // Voice connected, muted by server
     ListenerDisabled,       // Voice connected, incoming listening disabled by server
-    ConnectedOk             // Voice connected and ready
+    ConnectedOk,            // Voice connected and ready
+    ServerLinkLost          // SA-MP lost the connection to the server and is reconnecting (PC)
 };
 
 class VoiceClient {
@@ -115,13 +120,29 @@ public:
     [[nodiscard]] std::uint64_t        rxVoicePackets() const noexcept { return rxVoicePackets_.load(std::memory_order_relaxed); }
     [[nodiscard]] std::uint64_t        rxQueueDropped() const noexcept { return rxQueueDropped_.load(std::memory_order_relaxed); }
     [[nodiscard]] std::shared_ptr<const std::vector<LocalSpeakerStreamTag>> localSpeakerStreamsSnapshot() const;
-    /// Thread-safe. Learned key -> stream associations for this session (keys never pressed are absent).
+    /// Thread-safe. What each key opens: learned when used in this session, else the server's key
+    /// bindings (PlusKeyBindings), else what was remembered for this server. Keys with none are absent.
     [[nodiscard]] std::vector<KeyStreamInfo> keyStreamsSnapshot() const;
+    /// Thread-safe. Channels remembered for the connected server (PC config or an Android launcher);
+    /// used for keys not used yet in this session. Replaced on every call (empty clears).
+    void setRememberedKeyStreams(std::vector<KeyStreamInfo> remembered);
+    /// Changes whenever keyStreamsSnapshot() may return something different.
+    [[nodiscard]] std::uint64_t keyStreamsGeneration() const noexcept { return keyStreamsGen_.load(std::memory_order_acquire); }
 
     /// PC client (audio thread, before tick()): false while the game thread is frozen. Control packets
     /// are read on the game thread, so the voice handshake cannot finish then; the UDP timers pause
     /// instead of reporting a blocked port.
     void setGameResponding(bool responding) noexcept { gameResponding_ = responding; }
+    /// PC client: SA-MP lost the connection to the server (server down or restarting, network drop)
+    /// and keeps reconnecting without disconnecting; voice shows that instead of a UDP problem.
+    void setServerLinkLost(bool lost) noexcept { serverLinkLost_.store(lost, std::memory_order_release); }
+    [[nodiscard]] bool isServerLinkLost() const noexcept { return serverLinkLost_.load(std::memory_order_acquire); }
+    /// SvSetPlayerMaxTalkTime cap sent by 1.8.0+ servers (0 = none or unknown).
+    [[nodiscard]] std::uint32_t talkLimitMs() const noexcept { return talkLimitMs_.load(std::memory_order_acquire); }
+    /// Time left in the current server mute (0 when not muted, untimed or unknown).
+    [[nodiscard]] std::uint32_t muteRemainingMs() const noexcept;
+    /// Full duration of the current timed server mute (0 when not muted, untimed or unknown).
+    [[nodiscard]] std::uint32_t muteTotalMs() const noexcept { return muteTotalMs_.load(std::memory_order_acquire); }
 
     struct VoiceEffectState {
         bool          supported{false}; // Connected server replicates player voice effects (Plus 1.6.0+)
@@ -226,12 +247,20 @@ private:
     std::chrono::steady_clock::time_point udpDropStartTime_{};
     bool                                  midSessionUdpDropErrLogged_{false};
     bool                                  gameResponding_{true};               // audio thread only
+    std::atomic<bool>                     serverLinkLost_{false};
+    std::atomic<std::uint32_t>            talkLimitMs_{0};
+    std::atomic<std::int64_t>             muteEndsAtMs_{0}; // steady ms; 0 = no timed mute known
+    std::atomic<std::uint32_t>            muteTotalMs_{0};
+    bool                                  serverLinkLostLogged_{false};          // audio thread only
     std::chrono::steady_clock::time_point lastTickTime_{};                     // audio thread only
 
     // Key -> stream learning: the press waits up to kKeyLearnWindow for the server's speaker stream update.
     static constexpr auto kKeyLearnWindow = std::chrono::milliseconds(1200);
     mutable std::mutex                    keyStreamsMutex_{};
     mutable std::vector<KeyStreamInfo>    keyStreams_{};
+    std::vector<std::pair<std::uint8_t, std::uint32_t>> keyBindings_{};   // from PlusKeyBindings (this session)
+    std::vector<KeyStreamInfo>            rememberedKeyStreams_{};
+    mutable std::atomic<std::uint64_t>    keyStreamsGen_{1};
     mutable std::uint8_t                  pendingKey_{0};
     std::chrono::steady_clock::time_point pendingKeyTime_{};
     std::vector<std::uint32_t>            pendingKeyBaseline_{};

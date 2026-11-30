@@ -1556,6 +1556,24 @@ cell AMX_NATIVE_CALL n_SvSetPlayerTalkModes(AMX*, cell* params) {
     return core->SvSetPlayerTalkModes(playerId, static_cast<uint32_t>(params[2])) ? 1 : 0;
 }
 
+cell AMX_NATIVE_CALL n_SvSetPlayerMaxTalkTime(AMX*, cell* params) {
+    SV_GET_CORE_OR_RET(0);
+    if (!CheckParamCount(params, 4)) return 0;
+    uint16_t playerId = 0;
+    if (!TryGetPlayerId(params[1], playerId)) return 0;
+    const uint32_t maxMs  = params[2] > 0 ? static_cast<uint32_t>(params[2]) : 0u;
+    const uint32_t muteMs = params[3] > 0 ? static_cast<uint32_t>(params[3]) : 0u;
+    return core->SvSetPlayerMaxTalkTime(playerId, maxMs, muteMs, params[4] != 0) ? 1 : 0;
+}
+
+cell AMX_NATIVE_CALL n_SvGetPlayerMaxTalkTime(AMX*, cell* params) {
+    SV_GET_CORE_OR_RET(0);
+    if (!CheckParamCount(params, 1)) return 0;
+    uint16_t playerId = 0;
+    if (!TryGetPlayerId(params[1], playerId)) return 0;
+    return static_cast<cell>(core->SvGetPlayerMaxTalkTime(playerId));
+}
+
 cell AMX_NATIVE_CALL n_SvGetPlayerTalkModes(AMX*, cell* params) {
     SV_GET_CORE_OR_RET(0);
     if (!CheckParamCount(params, 1)) return 0;
@@ -1568,7 +1586,7 @@ cell AMX_NATIVE_CALL n_SvGetPlayerTalkModes(AMX*, cell* params) {
 
 #define SV_NATIVE_ENTRY(fn) { #fn, &n_##fn }
 
-constexpr std::array<AMX_NATIVE_INFO, 118> kNatives = {{
+constexpr std::array<AMX_NATIVE_INFO, 120> kNatives = {{
     SV_NATIVE_ENTRY(SvDebug),
     SV_NATIVE_ENTRY(SvInit),
     SV_NATIVE_ENTRY(SvGetVersion),
@@ -1686,7 +1704,9 @@ constexpr std::array<AMX_NATIVE_INFO, 118> kNatives = {{
     SV_NATIVE_ENTRY(SvSetPlayerVoiceEffect),
     SV_NATIVE_ENTRY(SvGetPlayerVoiceEffect),
     SV_NATIVE_ENTRY(SvSetPlayerTalkModes),
-    SV_NATIVE_ENTRY(SvGetPlayerTalkModes)
+    SV_NATIVE_ENTRY(SvGetPlayerTalkModes),
+    SV_NATIVE_ENTRY(SvSetPlayerMaxTalkTime),
+    SV_NATIVE_ENTRY(SvGetPlayerMaxTalkTime)
 }};
 
 #undef SV_NATIVE_ENTRY

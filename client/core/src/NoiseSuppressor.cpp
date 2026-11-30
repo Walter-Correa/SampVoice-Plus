@@ -1,4 +1,5 @@
 #include "svplus/client/NoiseSuppressor.hpp"
+#include "svplus/client/CoreConfig.hpp"
 
 #include <rnnoise.h>
 
@@ -301,7 +302,14 @@ void VoiceActivityGate::setSensitivity(int sensitivity) noexcept {
     sensitivity_ = std::clamp(sensitivity, 0, 100);
     const float t = static_cast<float>(sensitivity_) / 100.0f;
     probThreshold_ = 0.90f - 0.55f * t; // 0.90 .. 0.35
-    levelGateDb_   = -30.0f - 30.0f * t; // -30 .. -60 dBFS
+    levelGateDb_   = levelThresholdForSensitivity(sensitivity_); // -30 .. -60 dBFS
+}
+
+void VoiceActivityGate::setHoldMs(int holdMs) noexcept {
+    hangoverFrames_ = std::clamp(holdMs, kMinVoiceActivationHoldMs, kMaxVoiceActivationHoldMs) / 10;
+    if (hangover_ > hangoverFrames_) {
+        hangover_ = hangoverFrames_;
+    }
 }
 
 bool VoiceActivityGate::onFrame(float speechProbability, float levelDb) noexcept {
@@ -310,7 +318,7 @@ bool VoiceActivityGate::onFrame(float speechProbability, float levelDb) noexcept
         speechRun_ = (std::min)(speechRun_ + 1, kOpenFrames);
         if (open_ || speechRun_ >= kOpenFrames) {
             open_ = true;
-            hangover_ = kHangoverFrames;
+            hangover_ = hangoverFrames_;
         }
     } else {
         speechRun_ = 0;

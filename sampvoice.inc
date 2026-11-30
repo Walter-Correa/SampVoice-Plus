@@ -1,6 +1,6 @@
 /*
  * SampVoice Plus
- * Version: 1.7.0
+ * Version: 1.8.0
  * Repository: https://github.com/Walter-Correa/SampVoice-Plus
  * Documentation: docs/api-reference.md
  */
@@ -15,10 +15,10 @@
 // -----------------------------------------------------------------------------
 
 #define SV_PLUS_VERSION_MAJOR   1
-#define SV_PLUS_VERSION_MINOR   7
+#define SV_PLUS_VERSION_MINOR   8
 #define SV_PLUS_VERSION_PATCH   0
-#define SV_PLUS_VERSION_NUMBER  10700
-#define SV_PLUS_VERSION_STRING  "1.7.0"
+#define SV_PLUS_VERSION_NUMBER  10800
+#define SV_PLUS_VERSION_STRING  "1.8.0"
 
 // -----------------------------------------------------------------------------
 // Constants & Tags
@@ -32,6 +32,8 @@
 #define SV_CAP_MOBILE           (1 << 4)
 #define SV_CAP_VOICE_EFFECTS    (1 << 5)
 #define SV_CAP_RADIO_CLICKS     (1 << 6)
+#define SV_CAP_KEY_BINDINGS     (1 << 7)
+#define SV_CAP_VOICE_LIMITS     (1 << 8)
 
 #define SV_VOICE_STATUS_OK          0
 #define SV_VOICE_STATUS_NO_MICRO    1
@@ -71,7 +73,6 @@
 #define SV_VOICE_EFFECT_MASK(%0)    (1 << (%0))
 #define SV_VOICE_EFFECT_MASK_ALL    (0xFFFFFFFF)
 
-// Talk modes allowed per player (SvSetPlayerTalkModes). Combine with |; push-to-talk is always allowed.
 #define SV_TALK_MODE_PRESS          (1)
 #define SV_TALK_MODE_TOGGLE         (2)
 #define SV_TALK_MODE_VOICE          (4)
@@ -325,6 +326,9 @@ native SV_INT:SvGetPlayerVoiceEffect(SV_UINT:playerid);
 
 native SV_BOOL:SvSetPlayerTalkModes(SV_UINT:playerid, SV_UINT:modes);
 native SV_INT:SvGetPlayerTalkModes(SV_UINT:playerid);
+
+native SV_BOOL:SvSetPlayerMaxTalkTime(SV_UINT:playerid, SV_UINT:maxms, SV_UINT:mutems = 2000, SV_BOOL:releasekeys = SV_FALSE);
+native SV_INT:SvGetPlayerMaxTalkTime(SV_UINT:playerid);
 
 // -----------------------------------------------------------------------------
 // Callbacks

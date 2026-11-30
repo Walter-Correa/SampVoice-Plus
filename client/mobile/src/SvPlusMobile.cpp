@@ -186,6 +186,8 @@ bool parseConfigStruct(const svp_config_t* in, CoreConfig& cfg, bool& outDeafene
     wire.listener_noise_suppress = 0u;
     wire.voice_activation_sensitivity = defaults.voiceActivationSensitivity;
     wire.voice_activation_key = defaults.voiceActivationKey;
+    wire.voice_activation_hold_ms = defaults.voiceActivationHoldMs;
+    wire.ptt_release_delay_ms = defaults.pttReleaseDelayMs;
 
     const std::size_t copyBytes = (std::min)(static_cast<std::size_t>(in->struct_size), sizeof(svp_config_t));
     std::memcpy(&wire, in, copyBytes);
@@ -209,6 +211,8 @@ bool parseConfigStruct(const svp_config_t* in, CoreConfig& cfg, bool& outDeafene
     cfg.soundNoiseSuppress = (wire.listener_noise_suppress != 0u);
     cfg.voiceActivationSensitivity = std::clamp(wire.voice_activation_sensitivity, 0, 100);
     cfg.voiceActivationKey = (wire.voice_activation_key <= 0xFEu) ? wire.voice_activation_key : std::uint8_t{0};
+    cfg.voiceActivationHoldMs = std::clamp(wire.voice_activation_hold_ms, kMinVoiceActivationHoldMs, kMaxVoiceActivationHoldMs);
+    cfg.pttReleaseDelayMs = std::clamp(wire.ptt_release_delay_ms, 0, kMaxPttReleaseDelayMs);
     outDeafened            = (wire.deafened != 0u);
     return true;
 }
@@ -337,7 +341,7 @@ struct svp_session {
                 const bool blocked = susp || inBlk || stalledNow;
                 const char* blockReason = susp
                     ? "suspended"
-                    : (stalledNow ? "frame_stalled" : (inBlk ? "input_blocked" : nullptr));
+                    : (stalledNow ? "frame_stalled" : (inBlk ? audio::CaptureEngine::kBlockReasonTextInput : nullptr));
 
                 capture.tick(*cfg, blocked, blockReason, voice.isAllowToggleMode(), voice.isAllowVoiceDetection());
 
@@ -548,7 +552,9 @@ SVP_API svp_result_t svp_build_join_payload(svp_session_t* session,
             static_cast<uint32_t>(PlusCapabilityFlags::Telemetry) |
             static_cast<uint32_t>(PlusCapabilityFlags::Mobile) |
             static_cast<uint32_t>(PlusCapabilityFlags::VoiceEffects) |
-            static_cast<uint32_t>(PlusCapabilityFlags::RadioClicks);
+            static_cast<uint32_t>(PlusCapabilityFlags::RadioClicks) |
+            static_cast<uint32_t>(PlusCapabilityFlags::KeyBindings) |
+            static_cast<uint32_t>(PlusCapabilityFlags::VoiceLimits);
         ext.clientBuild = svplus::version::kClientBuild;
 
         std::memcpy(out_buf, &conn, sizeof(conn));
@@ -779,6 +785,128 @@ SVP_API svp_result_t svp_set_key_state(svp_session_t* session, uint8_t vk_code, 
             return SVP_ERR_INVALID_ARG;
         }
         session->keyInput.setKeyDown(vk_code, down != 0u);
+        return SVP_OK;
+    } catch (...) {
+        return SVP_ERR_INTERNAL;
+    }
+}
+
+SVP_API svp_result_t svp_get_key_channels(svp_session_t* session,
+                                          uint8_t vk_code,
+                                          svp_key_channel_t* out_channels,
+                                          uint32_t max_channels,
+                                          uint32_t* out_count,
+                                          uint8_t* out_state,
+                                          uint8_t* out_source) {
+    try {
+        if (!session || (max_channels > 0u && !out_channels)) {
+            return SVP_ERR_INVALID_ARG;
+        }
+        std::uint32_t count = 0u;
+        std::uint8_t state = SVP_KEY_CHANNELS_UNKNOWN;
+        std::uint8_t source = SVP_KEY_SOURCE_USED;
+        for (const auto& info : net::VoiceClient::instance().keyStreamsSnapshot()) {
+            if (info.vk != vk_code || info.state == net::KeyStreamInfo::State::Unknown) {
+                continue;
+            }
+            source = info.source;
+            if (info.state == net::KeyStreamInfo::State::NoStream || info.streams.empty()) {
+                state = SVP_KEY_CHANNELS_NONE;
+                break;
+            }
+            state = SVP_KEY_CHANNELS_LISTED;
+            count = static_cast<std::uint32_t>(info.streams.size());
+            const std::uint32_t copyN = (std::min)(max_channels, count);
+            for (std::uint32_t i = 0; i < copyN; ++i) {
+                svp_key_channel_t ch{};
+                ch.color = info.streams[i].color;
+                ch.positional = info.streams[i].kind != 0u ? 1u : 0u;
+                copyBoundedUtf8(info.streams[i].name, ch.name);
+                out_channels[i] = ch;
+            }
+            break;
+        }
+        if (out_count) {
+            *out_count = count;
+        }
+        if (out_state) {
+            *out_state = state;
+        }
+        if (out_source) {
+            *out_source = source;
+        }
+        return SVP_OK;
+    } catch (...) {
+        return SVP_ERR_INTERNAL;
+    }
+}
+
+SVP_API svp_result_t svp_start_voice_calibration(svp_session_t* session) {
+    if (!session) {
+        return SVP_ERR_INVALID_ARG;
+    }
+    audio::CaptureEngine::instance().startVadCalibration();
+    return SVP_OK;
+}
+
+SVP_API svp_result_t svp_cancel_voice_calibration(svp_session_t* session) {
+    if (!session) {
+        return SVP_ERR_INVALID_ARG;
+    }
+    audio::CaptureEngine::instance().cancelVadCalibration();
+    return SVP_OK;
+}
+
+SVP_API svp_result_t svp_get_voice_calibration(svp_session_t* session, svp_voice_calibration_t* out_state) {
+    if (!session || !out_state || out_state->struct_size < sizeof(uint32_t)) {
+        return SVP_ERR_INVALID_ARG;
+    }
+    auto& capture = audio::CaptureEngine::instance();
+    svp_voice_calibration_t full{};
+    full.struct_size  = sizeof(full);
+    full.phase        = static_cast<uint8_t>(capture.vadCalibrationPhase());
+    full.seconds_left = static_cast<uint8_t>((std::max)(0, capture.vadCalibrationSecondsLeft()));
+    full.sensitivity  = capture.vadCalibrationResult();
+    const std::size_t copyBytes = (std::min)(static_cast<std::size_t>(out_state->struct_size), sizeof(full));
+    std::memcpy(out_state, &full, copyBytes);
+    if (full.phase == SVP_VOICE_CALIBRATION_DONE || full.phase == SVP_VOICE_CALIBRATION_NO_VOICE) {
+        capture.acknowledgeVadCalibration(); // the launcher has the result now
+    }
+    return SVP_OK;
+}
+
+SVP_API svp_result_t svp_set_remembered_key_channels(svp_session_t* session,
+                                                     const svp_remembered_key_t* keys,
+                                                     uint32_t count) {
+    try {
+        if (!session || (count > 0u && !keys)) {
+            return SVP_ERR_INVALID_ARG;
+        }
+        std::vector<net::KeyStreamInfo> remembered;
+        remembered.reserve((std::min)(count, 256u));
+        for (std::uint32_t i = 0; i < count && i < 256u; ++i) {
+            const svp_remembered_key_t& k = keys[i];
+            if (k.vk == 0u) {
+                continue;
+            }
+            net::KeyStreamInfo info{};
+            info.vk = k.vk;
+            const std::uint32_t n = (std::min)(static_cast<std::uint32_t>(k.channel_count),
+                                               static_cast<std::uint32_t>(SVP_MAX_KEY_CHANNELS));
+            for (std::uint32_t c = 0; c < n; ++c) {
+                const svp_key_channel_t& ch = k.channels[c];
+                const std::size_t len = ::strnlen(ch.name, sizeof(ch.name));
+                info.streams.push_back(net::LocalSpeakerStreamTag{
+                    0u, ch.color, std::string(ch.name, len), static_cast<std::uint8_t>(ch.positional != 0u ? 1u : 0u)});
+            }
+            info.state = (k.no_channel != 0u || info.streams.empty()) ? net::KeyStreamInfo::State::NoStream
+                                                                      : net::KeyStreamInfo::State::Streams;
+            if (info.state == net::KeyStreamInfo::State::NoStream) {
+                info.streams.clear();
+            }
+            remembered.push_back(std::move(info));
+        }
+        net::VoiceClient::instance().setRememberedKeyStreams(std::move(remembered));
         return SVP_OK;
     } catch (...) {
         return SVP_ERR_INTERNAL;
@@ -1035,6 +1163,9 @@ SVP_API svp_result_t svp_get_status(svp_session_t* session, svp_status_t* out_st
         full.voice_detection_allowed = voice.isAllowVoiceDetection() ? 1u : 0u;
         full.voice_detected      = capture.voiceDetected() ? 1u : 0u;
         full.voice_activation_key = capture.voiceActivationKeyInUse();
+        full.key_channels_generation = voice.keyStreamsGeneration();
+        full.talk_limit_ms       = voice.talkLimitMs();
+        full.mute_remaining_ms   = voice.muteRemainingMs();
 
         std::memcpy(out_status, &full, copyBytes);
         return SVP_OK;

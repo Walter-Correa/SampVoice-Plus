@@ -325,6 +325,8 @@ void VoiceClient::handleControlPacket(std::uint16_t packetId, const std::uint8_t
             break;
         case CPT::MuteDisable:
             capture.setServerMuted(false);
+            muteEndsAtMs_.store(0, std::memory_order_release);
+            muteTotalMs_.store(0, std::memory_order_release);
             SVPLUS_LOG_INF_CAT("net", "Control[MuteDisable]");
             break;
         case CPT::PlusMuteKeyLatch:
@@ -683,9 +685,61 @@ void VoiceClient::handleControlPacket(std::uint16_t packetId, const std::uint8_t
                                pkt.stream, audio::voiceFxKey(pkt.effect));
             break;
         }
+        case CPT::PlusKeyBindings: {
+            if (size < sizeof(protocol::PlusKeyBindingsPacket)) break;
+            protocol::PlusKeyBindingsPacket hdr{};
+            std::memcpy(&hdr, data, sizeof(hdr));
+            const std::size_t need = sizeof(hdr) + std::size_t{hdr.count} * sizeof(protocol::PlusKeyBindingEntry);
+            if (size < need) {
+                SVPLUS_LOG_WRN_CAT("net", "Control[PlusKeyBindings] truncated (%zu bytes for %u bindings) ignored",
+                                   size, static_cast<unsigned>(hdr.count));
+                break;
+            }
+            std::vector<std::pair<std::uint8_t, std::uint32_t>> parsed;
+            parsed.reserve(hdr.count);
+            for (std::size_t i = 0; i < hdr.count; ++i) {
+                protocol::PlusKeyBindingEntry entry{};
+                std::memcpy(&entry, data + sizeof(hdr) + i * sizeof(entry), sizeof(entry));
+                parsed.emplace_back(entry.key, entry.stream);
+            }
+            {
+                std::lock_guard lock(keyStreamsMutex_);
+                keyBindings_ = std::move(parsed);
+            }
+            keyStreamsGen_.fetch_add(1, std::memory_order_acq_rel);
+            SVPLUS_LOG_INF_CAT("net", "Control[PlusKeyBindings] %u key binding(s)", static_cast<unsigned>(hdr.count));
+            break;
+        }
+        case CPT::PlusTalkLimit: {
+            if (size < sizeof(protocol::PlusTalkLimitPacket)) break;
+            protocol::PlusTalkLimitPacket pkt{};
+            std::memcpy(&pkt, data, sizeof(pkt));
+            talkLimitMs_.store(pkt.maxTalkMs, std::memory_order_release);
+            SVPLUS_LOG_INF_CAT("net", "Control[PlusTalkLimit] %u ms", pkt.maxTalkMs);
+            break;
+        }
+        case CPT::PlusMuteInfo: {
+            if (size < sizeof(protocol::PlusMuteInfoPacket)) break;
+            protocol::PlusMuteInfoPacket pkt{};
+            std::memcpy(&pkt, data, sizeof(pkt));
+            muteTotalMs_.store(pkt.remainingMs, std::memory_order_release);
+            muteEndsAtMs_.store(pkt.remainingMs > 0u ? steadyNowMs() + static_cast<std::int64_t>(pkt.remainingMs) : 0,
+                                std::memory_order_release);
+            SVPLUS_LOG_INF_CAT("net", "Control[PlusMuteInfo] %u ms", pkt.remainingMs);
+            break;
+        }
         default:
             break;
     }
+}
+
+std::uint32_t VoiceClient::muteRemainingMs() const noexcept {
+    const std::int64_t endsAt = muteEndsAtMs_.load(std::memory_order_acquire);
+    if (endsAt <= 0) {
+        return 0u;
+    }
+    const std::int64_t left = endsAt - steadyNowMs();
+    return left > 0 ? static_cast<std::uint32_t>(left) : 0u;
 }
 
 VoiceClient::VoiceEffectState VoiceClient::voiceEffectState() const noexcept {
@@ -848,11 +902,23 @@ void VoiceClient::tick(const CoreConfig& cfg, bool sampConnected) {
             const bool activeSocketError =
                 (lastErrMs > 0) && (lastErrMs > lastRxMs) && ((nowMs - lastErrMs) <= 3500);
             const bool droppedNow = !initDone || activeSocketError;
+            const bool linkLost = serverLinkLost_.load(std::memory_order_acquire);
+            if (linkLost && !serverLinkLostLogged_) {
+                serverLinkLostLogged_ = true;
+                SVPLUS_LOG_INF_CAT("net", "SA-MP lost the connection to %s; voice resumes when it reconnects",
+                                   epLabel.c_str());
+            } else if (!linkLost) {
+                serverLinkLostLogged_ = false;
+            }
+            if (droppedNow && udpDropStartTime_.time_since_epoch().count() != 0 &&
+                (linkLost || (now - udpDropStartTime_) >= std::chrono::seconds(5))) {
+                rttMs_.store(-1.0f, std::memory_order_release); // no answers: the last RTT is stale
+            }
             if (droppedNow) {
                 if (udpDropStartTime_.time_since_epoch().count() == 0) {
                     udpDropStartTime_ = now;
                 } else if ((now - udpDropStartTime_) >= std::chrono::seconds(30) &&
-                           !midSessionUdpDropErrLogged_) {
+                           !midSessionUdpDropErrLogged_ && !linkLost) {
                     midSessionUdpDropErrLogged_ = true;
                     // UDP already worked in this session, so a blocked port is unlikely: the server
                     // is most likely off or restarting (SA-MP keeps "reconnecting" without telling
@@ -922,7 +988,9 @@ void VoiceClient::tick(const CoreConfig& cfg, bool sampConnected) {
 
     // Update 9-state F11 diagnostic telemetry
     VoiceDiagnosticState diag = VoiceDiagnosticState::Connecting;
-    if (initDone) {
+    if (serverLinkLost_.load(std::memory_order_acquire)) {
+        diag = VoiceDiagnosticState::ServerLinkLost;
+    } else if (initDone) {
         if (capture.isServerMuted()) {
             diag = VoiceDiagnosticState::ConnectedMuted;
         } else if (listenerDisabled_.load(std::memory_order_acquire)) {
@@ -974,6 +1042,9 @@ void VoiceClient::resetSessionOnAudioThread() {
     pluginInitialized_.store(false, std::memory_order_release);
     serverIsPlus_.store(false, std::memory_order_release);
     serverAcceptsVoiceLatency_.store(false, std::memory_order_release);
+    talkLimitMs_.store(0, std::memory_order_release);
+    muteEndsAtMs_.store(0, std::memory_order_release);
+    muteTotalMs_.store(0, std::memory_order_release);
     clearServerOptionsAndVoiceStates();
     listenerDisabled_.store(false, std::memory_order_release);
     serverMicroSynced_ = false;
@@ -1068,11 +1139,28 @@ void VoiceClient::clearLocalSpeakerStreams() {
             localSpeakerStreams_ = std::make_shared<const std::vector<LocalSpeakerStreamTag>>();
         }
     }
-    // A new session (or none): what keys open belongs to the previous server.
-    std::lock_guard lock(keyStreamsMutex_);
-    keyStreams_.clear();
-    pendingKey_ = 0;
-    pendingKeyBaseline_.clear();
+    // A new session (or none): what keys open belongs to the previous server. Remembered channels
+    // are replaced by whoever owns them (the PC config or a launcher) when the server changes.
+    {
+        std::lock_guard lock(keyStreamsMutex_);
+        keyStreams_.clear();
+        keyBindings_.clear();
+        pendingKey_ = 0;
+        pendingKeyBaseline_.clear();
+    }
+    keyStreamsGen_.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void VoiceClient::setRememberedKeyStreams(std::vector<KeyStreamInfo> remembered) {
+    for (auto& info : remembered) {
+        info.source = 2u;
+        info.lastUse.assign(info.streams.size(), 0u);
+    }
+    {
+        std::lock_guard lock(keyStreamsMutex_);
+        rememberedKeyStreams_ = std::move(remembered);
+    }
+    keyStreamsGen_.fetch_add(1, std::memory_order_acq_rel);
 }
 
 namespace {
@@ -1086,6 +1174,7 @@ namespace {
 } // namespace
 
 void VoiceClient::forgetKeyStreams(std::uint8_t vk) noexcept {
+    keyStreamsGen_.fetch_add(1, std::memory_order_acq_rel);
     std::lock_guard lock(keyStreamsMutex_);
     if (vk == 0u) {
         keyStreams_.clear();
@@ -1162,25 +1251,83 @@ void VoiceClient::learnKeyStreams(const std::vector<LocalSpeakerStreamTag>& curr
         it->lastUse.push_back(keyPressCounter_);
     }
     it->state = KeyStreamInfo::State::Streams;
+    keyStreamsGen_.fetch_add(1, std::memory_order_acq_rel);
 }
 
 std::vector<KeyStreamInfo> VoiceClient::keyStreamsSnapshot() const {
-    std::lock_guard lock(keyStreamsMutex_);
-    if (pendingKey_ != 0u && !pendingKeyLearned_ &&
-        (std::chrono::steady_clock::now() - pendingKeyTime_) > kKeyLearnWindow) {
-        // The press opened nothing (unless the server had us muted, which opens nothing either).
-        if (!pendingKeyMuted_) {
-            auto it = std::find_if(keyStreams_.begin(), keyStreams_.end(),
-                                   [&](const KeyStreamInfo& k) { return k.vk == pendingKey_; });
-            if (it == keyStreams_.end()) {
-                keyStreams_.push_back(KeyStreamInfo{pendingKey_, KeyStreamInfo::State::NoStream, {}, {}});
-            } else if (it->state == KeyStreamInfo::State::Unknown) {
-                it->state = KeyStreamInfo::State::NoStream;
+    std::vector<KeyStreamInfo> merged;
+    std::vector<std::pair<std::uint8_t, std::uint32_t>> bindings;
+    std::vector<KeyStreamInfo> remembered;
+    {
+        std::lock_guard lock(keyStreamsMutex_);
+        if (pendingKey_ != 0u && !pendingKeyLearned_ &&
+            (std::chrono::steady_clock::now() - pendingKeyTime_) > kKeyLearnWindow) {
+            // The press opened nothing (unless the server had us muted, which opens nothing either).
+            if (!pendingKeyMuted_) {
+                auto it = std::find_if(keyStreams_.begin(), keyStreams_.end(),
+                                       [&](const KeyStreamInfo& k) { return k.vk == pendingKey_; });
+                if (it == keyStreams_.end()) {
+                    keyStreams_.push_back(KeyStreamInfo{pendingKey_, KeyStreamInfo::State::NoStream, {}, {}});
+                } else if (it->state == KeyStreamInfo::State::Unknown) {
+                    it->state = KeyStreamInfo::State::NoStream;
+                }
+                keyStreamsGen_.fetch_add(1, std::memory_order_acq_rel);
+            }
+            pendingKey_ = 0u;
+        }
+        merged = keyStreams_;
+        bindings = keyBindings_;
+        remembered = rememberedKeyStreams_;
+    }
+    const auto known = [&merged](std::uint8_t vk) {
+        return std::any_of(merged.begin(), merged.end(), [vk](const KeyStreamInfo& k) {
+            return k.vk == vk && k.state != KeyStreamInfo::State::Unknown;
+        });
+    };
+    // Keys not used yet in this session: the server's bindings tell their channels before the
+    // first press (streams this client does not know yet are skipped).
+    if (!bindings.empty()) {
+        auto& playback = audio::PlaybackEngine::instance();
+        std::vector<KeyStreamInfo> bound;
+        for (const auto& [vk, streamId] : bindings) {
+            if (known(vk)) {
+                continue;
+            }
+            const auto label = playback.streamLabel(streamId);
+            if (!label) {
+                continue;
+            }
+            auto it = std::find_if(bound.begin(), bound.end(), [key = vk](const KeyStreamInfo& k) { return k.vk == key; });
+            if (it == bound.end()) {
+                bound.push_back(KeyStreamInfo{vk, KeyStreamInfo::State::Streams, {}, {}, 1u});
+                it = bound.end() - 1;
+            }
+            if (it->streams.size() < KeyStreamInfo::kMaxStreamsPerKey) {
+                it->streams.push_back(LocalSpeakerStreamTag{streamId, label->color, label->name,
+                                                            static_cast<std::uint8_t>(label->positional ? 1u : 0u)});
+                it->lastUse.push_back(0u);
             }
         }
-        pendingKey_ = 0u;
+        for (auto& info : bound) {
+            merged.erase(std::remove_if(merged.begin(), merged.end(),
+                                        [&](const KeyStreamInfo& k) { return k.vk == info.vk; }),
+                         merged.end());
+            merged.push_back(std::move(info));
+        }
     }
-    return keyStreams_;
+    // Then what was remembered for this server from earlier sessions.
+    for (auto& info : remembered) {
+        if (std::any_of(merged.begin(), merged.end(), [&](const KeyStreamInfo& k) {
+                return k.vk == info.vk && k.state != KeyStreamInfo::State::Unknown;
+            })) {
+            continue;
+        }
+        merged.erase(std::remove_if(merged.begin(), merged.end(),
+                                    [&](const KeyStreamInfo& k) { return k.vk == info.vk; }),
+                     merged.end());
+        merged.push_back(std::move(info));
+    }
+    return merged;
 }
 
 std::shared_ptr<const std::vector<LocalSpeakerStreamTag>> VoiceClient::localSpeakerStreamsSnapshot() const {

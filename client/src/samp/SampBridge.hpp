@@ -57,6 +57,8 @@ public:
     [[nodiscard]] SampVersion version() const noexcept { return layout_.version; }
     [[nodiscard]] const char* versionName() const noexcept { return layout_.name; }
     [[nodiscard]] bool        isConnected() const noexcept;
+    /// SA-MP lost the connection to the server and is reconnecting (any thread).
+    [[nodiscard]] bool        isServerLinkLost() const noexcept { return serverLinkLost_.load(std::memory_order_acquire); }
     [[nodiscard]] bool        isLocalPlayerSpawned() const noexcept;
     [[nodiscard]] bool        isUnsupportedSamp() const noexcept { return unsupportedDetected_; }
     [[nodiscard]] bool        hasConflictingClient() const noexcept { return conflictingClient_.load(std::memory_order_acquire); }
@@ -73,6 +75,8 @@ public:
     [[nodiscard]] bool        isGameMenuOpen() const noexcept;
     [[nodiscard]] bool        isTextInputBlockingKeys() const noexcept;
     void                      setMenuCursorMode(bool open) noexcept;
+    // Main thread, every frame: keeps the menu's cursor mode while chat or a dialog opens or closes.
+    void                      maintainMenuCursorMode() noexcept;
 
     /// Thread-safe: enqueues a control packet to be sent strictly on the game thread via RakClient.
     bool sendControlPacket(std::uint16_t packetId, const void* payload, std::uint16_t payloadSize);
@@ -125,6 +129,8 @@ public:
 
 private:
     SampBridge() = default;
+    bool applySampCursorMode(int mode, bool immediatelyHide) noexcept;
+    void applyMenuCursor() noexcept;
     ~SampBridge() = default;
     SampBridge(const SampBridge&) = delete;
     SampBridge& operator=(const SampBridge&) = delete;
@@ -135,6 +141,7 @@ private:
     struct SavedCursorState {
         bool  valid{false};
         int   sampCursorMode{0};
+        bool  textUiAtOpen{false}; // chat or a dialog was open when the menu opened
         bool  winCursorShowing{false};
         int   winShowCursorCount{0};
         void* winCursorHandle{nullptr};
@@ -178,7 +185,9 @@ private:
     mutable bool    boneFallbackLogged_{false};
     mutable bool    cameraBasisChecked_{false};
     std::atomic<bool> microAvailable_{true};
+    std::atomic<bool> serverLinkLost_{false};
     bool            cursorOpenedByMenu_{false};
+    bool            menuTextUiOpen_{false}; // chat or dialog state last seen while the menu is open
     SavedCursorState savedCursorState_{};
 
     mutable std::mutex                             cacheMutex_{};

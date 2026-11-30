@@ -145,6 +145,14 @@ public:
 
     /// 0 .. 100 (higher = reacts to quieter and less certain speech).
     void setSensitivity(int sensitivity) noexcept;
+    /// Level (dBFS, microphone gain included) a frame needs to count as speech at this sensitivity.
+    [[nodiscard]] static float levelThresholdForSensitivity(int sensitivity) noexcept {
+        const float t = static_cast<float>(sensitivity < 0 ? 0 : (sensitivity > 100 ? 100 : sensitivity)) / 100.0f;
+        return -30.0f - 30.0f * t;
+    }
+    /// How long the gate stays open after the last speech frame (1000 .. 5000 ms, default 3000).
+    void setHoldMs(int holdMs) noexcept;
+    [[nodiscard]] int holdFrames() const noexcept { return hangoverFrames_; }
     [[nodiscard]] float probabilityThreshold() const noexcept { return probThreshold_; }
     [[nodiscard]] float levelThresholdDb() const noexcept { return levelGateDb_; }
 
@@ -159,6 +167,7 @@ private:
     int   sensitivity_{50};
     int   speechRun_{0};
     int   hangover_{0};
+    int   hangoverFrames_{kHangoverFrames};
     bool  open_{false};
 };
 

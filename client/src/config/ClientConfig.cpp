@@ -703,6 +703,22 @@ bool ClientConfig::loadFromFile(const std::filesystem::path& path) {
             overheadIconBgOpacity = parseInt(val, overheadIconBgOpacity, 0, 100);
         } else if (key == "overhead_icon_height") {
             overheadIconHeight = parseInt(val, overheadIconHeight, 0, 60);
+        } else if (key == "show_channel_box") {
+            showChannelBox = parseBool(val, showChannelBox);
+        } else if (key == "channel_box_bg_opacity") {
+            channelBoxBgOpacity = parseInt(val, channelBoxBgOpacity, 0, 100);
+        } else if (key == "channel_box_scale") {
+            channelBoxScale = std::round(parseFloat(val, channelBoxScale, kMinSpeakerListScale, kMaxSpeakerListScale) * 100.0f) / 100.0f;
+        } else if (key == "channel_box_x") {
+            channelBoxX = parseFloat(val, -1.0f, -1.0f, 16384.0f);
+            if (channelBoxX < 0.0f) {
+                channelBoxX = -1.0f;
+            }
+        } else if (key == "channel_box_y") {
+            channelBoxY = parseFloat(val, -1.0f, -1.0f, 16384.0f);
+            if (channelBoxY < 0.0f) {
+                channelBoxY = -1.0f;
+            }
         } else if (key == "speaker_icon_scale") {
             speakerIconScale = std::round(parseFloat(val, speakerIconScale, kMinSpeakerIconScale, kMaxSpeakerIconScale) * 100.0f) / 100.0f;
         } else if (key == "speaker_list_scale") {
@@ -764,6 +780,10 @@ bool ClientConfig::loadFromFile(const std::filesystem::path& path) {
             microBeep = parseBool(val, microBeep);
         } else if (key == "voice_activation_sensitivity") {
             voiceActivationSensitivity = parseInt(val, voiceActivationSensitivity, 0, 100);
+        } else if (key == "push_to_talk_release_ms") {
+            pttReleaseDelayMs = parseInt(val, pttReleaseDelayMs, 0, kMaxPttReleaseDelayMs);
+        } else if (key == "voice_activation_hold_ms") {
+            voiceActivationHoldMs = parseInt(val, voiceActivationHoldMs, kMinVoiceActivationHoldMs, kMaxVoiceActivationHoldMs);
         } else if (key == "voice_activation_key") {
             // 1.6.0 kept one key for every server; since 1.7.0 it is chosen per server
             // ([voice_activation_key]), so the old line is read and dropped.
@@ -849,6 +869,11 @@ bool ClientConfig::saveToFile(const std::filesystem::path& path) const {
         << "overhead_icon_bg_opacity=" << std::clamp(overheadIconBgOpacity, 0, 100) << "\n"
         << "overhead_icon_height=" << std::clamp(overheadIconHeight, 0, 60) << "\n"
         << "speaker_icon_scale=" << fmtTwoDec(speakerIconScale, kMinSpeakerIconScale, kMaxSpeakerIconScale) << "\n"
+        << "show_channel_box=" << (showChannelBox ? 1 : 0) << "\n"
+        << "channel_box_bg_opacity=" << std::clamp(channelBoxBgOpacity, 0, 100) << "\n"
+        << "channel_box_scale=" << fmtTwoDec(channelBoxScale, kMinSpeakerListScale, kMaxSpeakerListScale) << "\n"
+        << "channel_box_x=" << (channelBoxX < 0.0f ? -1.0f : channelBoxX) << "\n"
+        << "channel_box_y=" << (channelBoxY < 0.0f ? -1.0f : channelBoxY) << "\n"
         << "\n[sound]\n"
         << "sound_enable=" << (soundEnable ? 1 : 0) << "\n"
         << "sound_volume=" << soundVolume << "\n"
@@ -868,6 +893,8 @@ bool ClientConfig::saveToFile(const std::filesystem::path& path) const {
         << "micro_beep=" << (microBeep ? 1 : 0) << "\n"
         << "talk_mode=" << talkModeName(talkMode) << "\n"
         << "voice_activation_sensitivity=" << std::clamp(voiceActivationSensitivity, 0, 100) << "\n"
+        << "voice_activation_hold_ms=" << std::clamp(voiceActivationHoldMs, kMinVoiceActivationHoldMs, kMaxVoiceActivationHoldMs) << "\n"
+        << "push_to_talk_release_ms=" << std::clamp(pttReleaseDelayMs, 0, kMaxPttReleaseDelayMs) << "\n"
         << "disable_others_voice_effects=" << (disableOthersVoiceEffects ? 1 : 0) << "\n"
         << "\n[blacklist]\n"
         << "; <player> | <server name> | <IP>:<port> | <server or all>\n";
@@ -1030,8 +1057,8 @@ void ClientConfig::logLoadedSummary(const std::filesystem::path& path) const {
     SVPLUS_LOG_INF_CAT(
         "config",
         "Loaded config '%s': lang=%s, hotkey=0x%02X, updates=%d, sound=%s(%d%% local=%d%% global=%d%% bal=%d filt=%d ns=%d loudGuard=%d 3d=%d deafenKey=0x%02X), "
-        "mic=%s(%d%% ns=%d beep=%d mode=%s vad=%d dev='%s'), othersFx=%s, blacklist=%zu entry(ies), player_volume=%zu entry(ies), voice_activation_key=%zu server(s), voice_key_channels=%zu key(s), hud(list=%d hdr=%d bg=%d@%d%% max=%d scale=%.2f | "
-        "mic=%d scale=%.2f | overhead=%d@%d%% height=%dpx iconScale=%.2f)",
+        "mic=%s(%d%% ns=%d beep=%d mode=%s vad=%d hold=%dms ptt=%dms dev='%s'), othersFx=%s, blacklist=%zu entry(ies), player_volume=%zu entry(ies), voice_activation_key=%zu server(s), voice_key_channels=%zu key(s), hud(list=%d hdr=%d bg=%d@%d%% max=%d scale=%.2f | "
+        "mic=%d scale=%.2f | overhead=%d@%d%% height=%dpx iconScale=%.2f | channelBox=%d@%d%% scale=%.2f)",
         path.filename().string().c_str(),
         language.c_str(),
         static_cast<unsigned>(menuHotkey),
@@ -1041,7 +1068,7 @@ void ClientConfig::logLoadedSummary(const std::filesystem::path& path) const {
         soundRealistic3d ? 1 : 0,
         static_cast<unsigned>(deafenHotkey),
         microEnable ? "on" : "off", microGain, microNoiseSuppress ? 1 : 0, microBeep ? 1 : 0,
-        talkModeName(talkMode), voiceActivationSensitivity,
+        talkModeName(talkMode), voiceActivationSensitivity, voiceActivationHoldMs, pttReleaseDelayMs,
         microDevice.empty() ? "<default>" : microDevice.c_str(),
         disableOthersVoiceEffects ? "off" : "on",
         blacklistEntries.size(),
@@ -1051,7 +1078,8 @@ void ClientConfig::logLoadedSummary(const std::filesystem::path& path) const {
         showSpeakerList ? 1 : 0, speakerListHeader ? 1 : 0, speakerListBg ? 1 : 0,
         speakerListBgOpacity, speakerListMax, speakerListScale,
         showMicroIcon ? 1 : 0, microIconScale,
-        showOverheadIcons ? 1 : 0, overheadIconBgOpacity, overheadIconHeight, speakerIconScale
+        showOverheadIcons ? 1 : 0, overheadIconBgOpacity, overheadIconHeight, speakerIconScale,
+        showChannelBox ? 1 : 0, channelBoxBgOpacity, channelBoxScale
     );
 }
 
@@ -1096,6 +1124,11 @@ void ClientConfig::logConfigDiff(const ClientConfig& previous) const {
     diffInt("overhead_icon_bg_opacity", previous.overheadIconBgOpacity, overheadIconBgOpacity);
     diffInt("overhead_icon_height", previous.overheadIconHeight, overheadIconHeight);
     diffFloat("speaker_icon_scale", previous.speakerIconScale, speakerIconScale);
+    diffBool("show_channel_box", previous.showChannelBox, showChannelBox);
+    diffInt("channel_box_bg_opacity", previous.channelBoxBgOpacity, channelBoxBgOpacity);
+    diffFloat("channel_box_scale", previous.channelBoxScale, channelBoxScale);
+    diffFloat("channel_box_x", previous.channelBoxX, channelBoxX);
+    diffFloat("channel_box_y", previous.channelBoxY, channelBoxY);
     diffBool("sound_enable", previous.soundEnable, soundEnable);
     diffInt("sound_volume", previous.soundVolume, soundVolume);
     diffInt("local_volume", previous.localVolume, localVolume);
@@ -1125,6 +1158,8 @@ void ClientConfig::logConfigDiff(const ClientConfig& previous) const {
                            talkModeName(previous.talkMode), talkModeName(talkMode));
     }
     diffInt("voice_activation_sensitivity", previous.voiceActivationSensitivity, voiceActivationSensitivity);
+    diffInt("voice_activation_hold_ms", previous.voiceActivationHoldMs, voiceActivationHoldMs);
+    diffInt("push_to_talk_release_ms", previous.pttReleaseDelayMs, pttReleaseDelayMs);
     for (const auto& entry : voiceActivationKeys) {
         const std::uint8_t before = previous.voiceActivationKeyFor(entry.serverEndpoint);
         if (before != entry.vk) {

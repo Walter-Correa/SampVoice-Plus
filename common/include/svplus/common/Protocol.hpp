@@ -115,7 +115,10 @@ enum class ControlPacketType : uint16_t {
     PlusPlayerVoiceEffects  = 113, // S -> C (snapshot + delta of every player's active voice effect)
     PlusVoiceEffectSelect   = 114, // C -> S (player-requested voice effect)
     PlusStreamRadioClicks   = 115, // S -> C (per-stream radio transmission clicks)
-    PlusStreamVoiceEffect   = 116  // S -> C (per-stream voice effect preset; VoiceEffects capability)
+    PlusStreamVoiceEffect   = 116, // S -> C (per-stream voice effect preset; VoiceEffects capability)
+    PlusKeyBindings         = 117, // S -> C (full list of this player's SvBindKeyToStream key -> stream bindings; KeyBindings capability)
+    PlusTalkLimit           = 118, // S -> C (SvSetPlayerMaxTalkTime cap for this player; VoiceLimits capability)
+    PlusMuteInfo            = 119  // S -> C (server mute duration, sent with each mute; VoiceLimits capability)
 };
 
 /// Voice effect presets for players and streams (stable wire IDs; never renumber).
@@ -221,7 +224,9 @@ enum class PlusCapabilityFlags : uint32_t {
     VoiceLatency   = 1u << 3,
     Mobile         = 1u << 4,
     VoiceEffects   = 1u << 5, // Player and stream voice effects (PlusVoiceEffectState / PlusPlayerVoiceEffects / PlusVoiceEffectSelect / PlusStreamVoiceEffect)
-    RadioClicks    = 1u << 6  // Per-stream radio transmission clicks (PlusStreamRadioClicks)
+    RadioClicks    = 1u << 6, // Per-stream radio transmission clicks (PlusStreamRadioClicks)
+    KeyBindings    = 1u << 7, // Key -> stream bindings sent to the client (PlusKeyBindings), so key lists know a channel before the key is used
+    VoiceLimits    = 1u << 8  // Talk time cap and mute duration sent to the client (PlusTalkLimit / PlusMuteInfo)
 };
 
 [[nodiscard]] constexpr PlusCapabilityFlags operator|(PlusCapabilityFlags a, PlusCapabilityFlags b) noexcept {
@@ -551,6 +556,24 @@ struct PlusStreamVoiceEffectPacket {
     uint8_t  effect;      // VoiceEffectId applied to every voice on this stream (0 = none)
 };
 
+// PlusKeyBindings: the header is followed by `count` entries (a full replacement of the list).
+struct PlusKeyBindingsPacket {
+    uint8_t count;
+};
+
+struct PlusKeyBindingEntry {
+    uint8_t  key;         // Virtual-Key code
+    uint32_t stream;      // stream the key attaches the player to as a speaker
+};
+
+struct PlusTalkLimitPacket {
+    uint32_t maxTalkMs;   // longest continuous transmission before a timed mute (0 = no cap)
+};
+
+struct PlusMuteInfoPacket {
+    uint32_t remainingMs; // time until this mute ends (0 = until the script unmutes)
+};
+
 #pragma pack(pop)
 
 // -----------------------------------------------------------------------------
@@ -591,6 +614,10 @@ static_assert(sizeof(PlusPlayerVoiceEffectsPacket) == 2, "PlusPlayerVoiceEffects
 static_assert(sizeof(PlusVoiceEffectSelectPacket) == 1, "PlusVoiceEffectSelectPacket must be 1 byte");
 static_assert(sizeof(PlusStreamRadioClicksPacket) == 5, "PlusStreamRadioClicksPacket must be 5 bytes");
 static_assert(sizeof(PlusStreamVoiceEffectPacket) == 5, "PlusStreamVoiceEffectPacket must be 5 bytes");
+static_assert(sizeof(PlusKeyBindingsPacket) == 1, "PlusKeyBindingsPacket must be 1 byte");
+static_assert(sizeof(PlusKeyBindingEntry) == 5, "PlusKeyBindingEntry must be 5 bytes");
+static_assert(sizeof(PlusTalkLimitPacket) == 4, "PlusTalkLimitPacket must be 4 bytes");
+static_assert(sizeof(PlusMuteInfoPacket) == 4, "PlusMuteInfoPacket must be 4 bytes");
 static_assert(kVoiceEffectCount <= 32u, "Voice effect masks are 32-bit");
 
 inline constexpr std::size_t kMaxVoiceStateEntriesPerPacket =

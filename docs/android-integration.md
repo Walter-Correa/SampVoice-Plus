@@ -288,7 +288,7 @@ Toggle talk mode (`SVP_TALK_MODE_TOGGLE`) is handled internally by `libsvplus_mo
 
 ### Step 9: Handle Chat/Dialogs & App Backgrounding
 
-Block key transmission while chat input or native/SA-MP dialogs are focused, and suspend/resume cleanly on Android `Activity` lifecycle events:
+Tell the SDK while chat input or native/SA-MP dialogs are focused, and suspend/resume cleanly on Android `Activity` lifecycle events. Since `1.8.0` `svp_set_input_blocked(1)` only ignores new presses (the player is typing): a button already held stays held until released, toggle latches stay on and voice detection keeps working. `svp_set_suspended(1)` (and the frame watchdog) still releases everything:
 
 ```c
 /* Hosts/loaders without a separate chat-input getter must at least block on active dialogs: */
@@ -417,9 +417,37 @@ svp_get_status(g_svp, &st);
 * **The player must choose the key (`1.7.0+`):** with `voice_activation_key = 0` voice detection waits and sends nothing (`1.6.0` held the first registered key), because each server key usually opens a different channel. Keep the choice per server (`server_endpoint` from `svp_get_status`) and send it with `svp_set_config` on every connection, as the PC client does. Show *"Choose a key"* while it is `0`, and *"This key is not available on this server"* when the saved key is missing from `svp_get_keys`.
 * Touch buttons keep working as push-to-talk while voice detection is on, and since `1.7.0` a held button takes over: the voice key follows the touch (released the moment the button is let go) and speech meanwhile, plus the next `500 ms`, never opens the voice key. Releases are sent before presses.
 * Recommend headphones: the phone's speaker can reopen the microphone. It costs the same RNNoise analysis as `micro_noise_suppress` (shared when that option is on).
-* Pause it with `svp_set_input_blocked(1)` while chat or a dialog is open, as for the other modes.
+* It keeps working while chat or a dialog is open (`svp_set_input_blocked(1)`, `1.8.0+`; `1.6.0`–`1.7.x` paused it there) and pauses with `svp_set_suspended(1)`.
+
+### Step 10e: What Each Key Opens & Remembering It per Server (`1.8.0+`)
+
+`svp_get_key_channels()` tells which channels a key opens, from the best source available: the key used in this session (`SVP_KEY_SOURCE_USED`), the server's `SvBindKeyToStream` bindings (`SVP_KEY_SOURCE_SERVER`, `1.8.0+` servers, before any press) or what your launcher remembered (`SVP_KEY_SOURCE_REMEMBERED`). List a key as a voice detection choice only when its state is `SVP_KEY_CHANNELS_LISTED` (a key that opens nothing, like a menu key, reports `SVP_KEY_CHANNELS_NONE`).
+
+```c
+svp_key_channel_t ch[SVP_MAX_KEY_CHANNELS];
+uint32_t n = 0; uint8_t state = 0, source = 0;
+svp_get_key_channels(g_svp, vk, ch, SVP_MAX_KEY_CHANNELS, &n, &state, &source);
+/* label: "X - LOCAL CHAT, PHONE" from ch[0..n-1].name */
+```
+
+To get the PC behavior (keys listed right after a relog), save what keys opened per server and give it back on each connection:
+
+* After connecting (once `st.server_endpoint` is known), load the entries saved for that endpoint and call `svp_set_remembered_key_channels(g_svp, keys, count)` (`count = 0` clears).
+* When `st.key_channels_generation` changes, read `svp_get_key_channels()` for each key from `svp_get_keys()` and save the ones whose source is `SVP_KEY_SOURCE_USED` or `SVP_KEY_SOURCE_SERVER` (with `no_channel = 1` for `SVP_KEY_CHANNELS_NONE`). A key used in a session replaces what was remembered for it.
 
 `st.nearby_list_enabled` controls whether the launcher's player list offers the nearby-players filter. Voice-status icons follow `svp_get_player_voice_state()`, which already respects the server's `voice_status` setting (returning `SVP_VOICE_STATE_OK` for everyone when disabled).
+
+### Step 10f: Talk Time Cap, Mute Countdown & Calibration (`1.8.0+`)
+
+* `svp_status_t.talk_limit_ms` is the longest continuous transmission the server allows (`SvSetPlayerMaxTalkTime`, `0` = none). Show how close the player is while a key is held (the PC fills a ring from green to red over the whole time).
+* `svp_status_t.mute_remaining_ms` counts down a timed server mute (`0` when not muted or untimed); the PC shows a ring that empties, red to green.
+* Voice detection calibration: call `svp_start_voice_calibration()` in `SVP_TALK_MODE_VOICE`, then poll `svp_get_voice_calibration()`: phase `SVP_VOICE_CALIBRATION_SILENCE` (ask for silence, `seconds_left`), `SVP_VOICE_CALIBRATION_SPEECH` (ask the player to talk normally), then `SVP_VOICE_CALIBRATION_DONE` (send `sensitivity` as `voice_activation_sensitivity` with `svp_set_config`) or `SVP_VOICE_CALIBRATION_NO_VOICE` (ask to try again). Reading a finished state returns it to idle; `svp_cancel_voice_calibration()` stops it. Speech is never transmitted meanwhile.
+
+```c
+svp_voice_calibration_t cal = { sizeof(cal) };
+svp_get_voice_calibration(g_svp, &cal);
+if (cal.phase == SVP_VOICE_CALIBRATION_DONE) { cfg.voice_activation_sensitivity = cal.sensitivity; svp_set_config(g_svp, &cfg); }
+```
 
 ### Step 11: Update Settings & Launcher-Owned Per-Player Mutes/Volumes
 
@@ -444,6 +472,8 @@ cfg.mic_beep             = 0; /* 1.6.0+ (V2): local beep when transmission start
 cfg.listener_noise_suppress = 0; /* 1.6.0+ (V2): RNNoise on incoming voices with background noise */
 cfg.voice_activation_sensitivity = 50; /* 1.6.0+ (V2): SVP_TALK_MODE_VOICE sensitivity, 0..100 */
 cfg.voice_activation_key = 0;     /* 1.6.0+ (V2): key held by voice detection on this server, 0 = none chosen (waits) */
+cfg.voice_activation_hold_ms = 3000; /* 1.8.0+: how long voice detection keeps the key after the last word, 1000..5000 */
+cfg.ptt_release_delay_ms = 500;      /* 1.8.0+: a touch key let go keeps transmitting this long, 0..1000 */
 svp_set_config(g_svp, &cfg);
 ```
 
@@ -618,6 +648,9 @@ Run with a Windows PC running **`sampvoice.asi`** (`Plus 1.5.0+`, since earlier 
 | 20 | **Recent Speakers** | Talk from the PC, then disconnect it: the launcher's *Recent* list (Step 10c) shows the PC player with `speaking = 1` while talking, then the seconds since, then `connected = 0`; blocking from that row silences the player after reconnecting. |
 | 21 | **Loud Voice Protection, 3D & Beep** | A PC player shouting into a maxed microphone sounds near normal loud speech with `loud_guard = 1` and at full level with `0`; with `realistic_3d = 1` a PC speaker behind the camera sounds muffled; with `mic_beep = 1` each talk press beeps locally. |
 | 22 | **Voice Detection** | With `talk_mode = SVP_TALK_MODE_VOICE`, `voice_detection_allowed` stays `0` until `/voice` → `Talk modes` allows it (then `1`); with `voice_activation_key = 0` speaking sends nothing, and after choosing a key from `svp_get_keys` speaking lights the key button (`voice_detected = 1`, `voice_activation_key` set) and the PC hears the first word; a 2-second pause keeps it held, and silence releases it after about `3 s`. Cycling the demo back to push-only turns `voice_detection_allowed` to `0` and speech no longer transmits. |
+| 23 | **Key Channels** | After using `X` once, `svp_get_key_channels(X)` reports `SVP_KEY_CHANNELS_LISTED` with source `SVP_KEY_SOURCE_USED`; after reconnecting with the entries saved and passed to `svp_set_remembered_key_channels`, it reports the same channels with source `SVP_KEY_SOURCE_REMEMBERED` before any press. A key bound with `SvBindKeyToStream` (the demo's radio key `N` after joining a radio channel in `/voice`) reports source `SVP_KEY_SOURCE_SERVER` before it is pressed. |
+| 24 | **Talk Time Cap & Mute Countdown** | With `/voice` (or the GM) setting `SvSetPlayerMaxTalkTime(playerid, 60000, 3000, true)`, `talk_limit_ms` reads `60000`; holding a key for a minute mutes the player and `mute_remaining_ms` counts down from about `3000` to `0`. |
+| 25 | **Release Delay & Calibration** | With `ptt_release_delay_ms = 500`, a touch key let go keeps transmitting for half a second (the PC player still hears the last word); `svp_start_voice_calibration()` walks through `SILENCE` → `SPEECH` → `DONE` with a sensitivity, or `NO_VOICE` when nobody talks. |
 
 ---
 

@@ -249,7 +249,7 @@ HANDLE                      g_instanceMutex = nullptr;
 std::atomic<std::thread*>   g_audioThread{nullptr};
 std::atomic<bool>           g_audioRunning{false};
 std::atomic<bool>           g_sampConnected{false};
-std::atomic<std::uint8_t>   g_uiInputBlockKind{0}; // 0=none, 1=samp_input, 2=menu_open
+std::atomic<std::uint8_t>   g_uiInputBlockKind{0}; // 0=none, 1=chat/dialog, 2=F11 menu, 3=pause menu, 4=typing in F11
 
 // Heap-allocated runtime state so static CRT teardown on ExitProcess (lpReserved != nullptr)
 // never destroys mutexes, paths, or shared_ptr snapshots while background threads exist.
@@ -293,6 +293,27 @@ void publishConfigSnapshotLocked(bool markDirty) {
     if (markDirty) {
         g_lastDirtyMs.store(steadyNowMs(), std::memory_order_release);
         g_configDirty.store(true, std::memory_order_release);
+    }
+}
+
+// One of the 15 menu languages from the Windows display language (English otherwise).
+std::string windowsLanguageCode() {
+    switch (PRIMARYLANGID(GetUserDefaultUILanguage())) {
+        case LANG_INDONESIAN: return "id";
+        case LANG_GERMAN:     return "de";
+        case LANG_SPANISH:    return "es";
+        case LANG_FRENCH:     return "fr";
+        case LANG_ITALIAN:    return "it";
+        case LANG_HUNGARIAN:  return "hu";
+        case LANG_POLISH:     return "pl";
+        case LANG_PORTUGUESE: return "pt";
+        case LANG_ROMANIAN:   return "ro";
+        case LANG_VIETNAMESE: return "vi";
+        case LANG_TURKISH:    return "tr";
+        case LANG_BULGARIAN:  return "bg";
+        case LANG_RUSSIAN:    return "ru";
+        case LANG_UKRAINIAN:  return "uk";
+        default:              return "en";
     }
 }
 
@@ -471,8 +492,10 @@ void audioThreadProc() {
             const bool blocked = !focused || (uiKind != 0u);
             const char* blockReason = !focused
                 ? "focus_lost"
+                : (uiKind == 3u ? "game_menu"
+                : (uiKind == 4u ? audio::CaptureEngine::kBlockReasonMenuTyping
                 : (uiKind == 2u ? audio::CaptureEngine::kBlockReasonSettingsMenu
-                                : (uiKind == 1u ? "samp_input" : nullptr));
+                : (uiKind == 1u ? audio::CaptureEngine::kBlockReasonTextInput : nullptr))));
 
             capture.tick(*cfg, blocked, blockReason, voice.isAllowToggleMode(), voice.isAllowVoiceDetection());
             const bool nowMicAvailable = cfg->microEnable && capture.hasMicrophone();
@@ -480,6 +503,7 @@ void audioThreadProc() {
                 lastMicAvailable = nowMicAvailable;
                 samp::SampBridge::instance().setMicrophoneAvailable(nowMicAvailable);
             }
+            voice.setServerLinkLost(connected && samp::SampBridge::instance().isServerLinkLost());
             voice.tick(*cfg, connected);
             if (connected) {
                 playback.tick(*cfg, voice.isVoiceOcclusionEnabled());
@@ -491,10 +515,16 @@ void audioThreadProc() {
             if (connected && (nowMs - lastMetricsLogMs) >= 60000) {
                 lastMetricsLogMs = nowMs;
                 const auto pm = playback.metricsSnapshot();
+                char rttText[24];
+                if (voice.rttMs() >= 0.0f) {
+                    std::snprintf(rttText, sizeof(rttText), "%.0f ms", voice.rttMs());
+                } else {
+                    std::snprintf(rttText, sizeof(rttText), "n/a");
+                }
                 SVPLUS_LOG_INF_CAT(
                     "net",
-                    "Metrics(60s): rtt=%.0f ms, streams=%zu, activeSpeakers=%zu, txPkts=%llu, rxPkts=%llu, voiceRx=%llu, rxDrop=%llu, rxIgnored=%llu",
-                    voice.rttMs(),
+                    "Metrics(60s): rtt=%s, streams=%zu, activeSpeakers=%zu, txPkts=%llu, rxPkts=%llu, voiceRx=%llu, rxDrop=%llu, rxIgnored=%llu",
+                    rttText,
                     pm.streamCount,
                     pm.activeSpeakerCount,
                     static_cast<unsigned long long>(voice.txVoicePackets()),
@@ -539,11 +569,16 @@ void onRenderFrame(IDirect3DDevice9*, HWND gameWindow, const ui::UiTextures& tex
 
     const bool menuOpen = menu.isOpen();
     g_sampConnected.store(connected, std::memory_order_release);
-    const std::uint8_t blockKind = menuOpen ? 2u : (bridge.isTextInputBlockingKeys() ? 1u : 0u);
+    // Chat or a dialog wins over the F11 menu: keys pressed while typing there never talk.
+    const bool textUiOpen = bridge.isChatInputOpen() || bridge.isDialogOpen();
+    const std::uint8_t blockKind = bridge.isGameMenuOpen()
+        ? 3u
+        : (textUiOpen ? 1u : (menuOpen ? (menu.isTakingKeys() ? 4u : 2u) : 0u));
     g_uiInputBlockKind.store(blockKind, std::memory_order_release);
 
     ui::D3D9Hook::instance().setMenuOpenState(menuOpen);
     bridge.setMenuCursorMode(menuOpen);
+    bridge.maintainMenuCursorMode();
 
     std::lock_guard lock(rt.uiMutex);
 
@@ -561,6 +596,20 @@ void onRenderFrame(IDirect3DDevice9*, HWND gameWindow, const ui::UiTextures& tex
             ++rt.uiConfig.muteGeneration;
             ++rt.uiConfig.volumeGeneration;
             rt.uiConfig.voiceActivationKey = rt.uiConfig.voiceActivationKeyFor(epKey);
+            {
+                std::vector<net::KeyStreamInfo> remembered;
+                for (const auto& saved : rt.uiConfig.voiceKeyChannelsFor(epKey)) {
+                    net::KeyStreamInfo info{};
+                    info.vk = saved.vk;
+                    info.state = saved.noStream ? net::KeyStreamInfo::State::NoStream
+                                                : net::KeyStreamInfo::State::Streams;
+                    for (const auto& ch : saved.channels) {
+                        info.streams.push_back(net::LocalSpeakerStreamTag{0u, ch.color, ch.name, ch.kind});
+                    }
+                    remembered.push_back(std::move(info));
+                }
+                net::VoiceClient::instance().setRememberedKeyStreams(std::move(remembered));
+            }
             serverStateChanged = true;
             if (!epKey.empty() && !srvName.empty() &&
                 rt.uiConfig.refreshServerNameForEndpoint(epKey, srvName)) {
@@ -580,6 +629,7 @@ void onRenderFrame(IDirect3DDevice9*, HWND gameWindow, const ui::UiTextures& tex
         ++rt.uiConfig.muteGeneration;
         ++rt.uiConfig.volumeGeneration;
         rt.uiConfig.voiceActivationKey = 0;
+        net::VoiceClient::instance().setRememberedKeyStreams({});
         serverStateChanged = true;
     }
     rt.wasConnected = connected;
@@ -592,7 +642,7 @@ void onRenderFrame(IDirect3DDevice9*, HWND gameWindow, const ui::UiTextures& tex
         if (syncNow - rt.lastKeyChannelSync >= std::chrono::milliseconds(500)) {
             rt.lastKeyChannelSync = syncNow;
             for (const auto& info : net::VoiceClient::instance().keyStreamsSnapshot()) {
-                if (info.state == net::KeyStreamInfo::State::Unknown) {
+                if (info.state == net::KeyStreamInfo::State::Unknown || info.source == 2u) {
                     continue;
                 }
                 std::vector<config::VoiceKeyChannel> channels;
@@ -756,6 +806,10 @@ DWORD WINAPI initThreadProc(LPVOID) {
     {
         std::lock_guard lock(rt.uiMutex);
         const bool loaded = rt.uiConfig.loadFromFile(rt.configPath);
+        if (!loaded) {
+            rt.uiConfig.language = windowsLanguageCode();
+            SVPLUS_LOG_INF_CAT("config", "First run: menu language '%s' taken from Windows", rt.uiConfig.language.c_str());
+        }
         rt.localization.setActiveLanguage(ui::Localization::parseCode(rt.uiConfig.language));
         rt.uiConfig.language = ui::Localization::codeOf(rt.localization.activeLanguage());
         rt.lastSavedConfig = rt.uiConfig;

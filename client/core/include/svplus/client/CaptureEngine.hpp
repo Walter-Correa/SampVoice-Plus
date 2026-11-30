@@ -35,9 +35,15 @@ public:
 
     static CaptureEngine& instance() noexcept;
 
-    // Block reason of the PC settings menu: it blocks keys (typing or rebinding there must not
-    // talk) but not voice detection, so the sensitivity can be tried with the menu open.
+    // The PC settings menu is open: keyboard voice keys and voice detection work as usual; only new
+    // presses of mouse-button keys are ignored (they are clicks in the menu).
     static constexpr const char* kBlockReasonSettingsMenu = "menu_open";
+    // Typing in a field of the settings menu or choosing a hotkey there: like chat, new presses are
+    // ignored (held keys, toggle latches and voice detection go on).
+    static constexpr const char* kBlockReasonMenuTyping = "menu_typing";
+    // Chat or a dialog open: new physical presses are typing and ignored; held keys, toggle latches
+    // and voice detection go on (the player is still in the game).
+    static constexpr const char* kBlockReasonTextInput = "samp_input";
 
     void setPlatform(const IBassLibrary* bass, const IKeyInput* keyInput) noexcept {
         bass_          = bass;
@@ -132,8 +138,33 @@ public:
     [[nodiscard]] float         currentInputLevel() const noexcept { return inputLevel_.load(std::memory_order_acquire); }
     /// "Voice detection" talk mode (PC): true while speech holds the activation key.
     [[nodiscard]] bool          voiceDetected() const noexcept { return vadOpenUi_.load(std::memory_order_acquire); }
+    /// Voice detection paused: a voice key is held by hand (or was just let go), or the game is
+    /// paused or minimized.
+    [[nodiscard]] bool          voiceDetectionPaused() const noexcept { return vadPausedUi_.load(std::memory_order_acquire); }
     /// Activation key "Voice detection" holds down (0 while the mode is off or no key is registered).
     [[nodiscard]] std::uint8_t  voiceActivationKeyInUse() const noexcept { return vadKeyInUse_.load(std::memory_order_acquire); }
+    /// Voice detection calibration (voice detection mode only): 3 s of silence, then 4 s of normal
+    /// speech; the result is a sensitivity for the caller to apply. Speech never presses the key meanwhile.
+    enum VadCalibrationPhase : int { kVadCalIdle = 0, kVadCalSilence = 1, kVadCalSpeech = 2, kVadCalDone = 3, kVadCalNoVoice = 4 };
+    void startVadCalibration() noexcept { vadCalRequest_.store(1, std::memory_order_release); }
+    void cancelVadCalibration() noexcept { vadCalRequest_.store(2, std::memory_order_release); }
+    /// Back to idle after the caller showed the result (only from done / no voice).
+    void acknowledgeVadCalibration() noexcept {
+        int done = kVadCalDone;
+        if (!vadCalPhase_.compare_exchange_strong(done, kVadCalIdle, std::memory_order_acq_rel)) {
+            int failed = kVadCalNoVoice;
+            (void)vadCalPhase_.compare_exchange_strong(failed, kVadCalIdle, std::memory_order_acq_rel);
+        }
+    }
+    [[nodiscard]] int vadCalibrationPhase() const noexcept { return vadCalPhase_.load(std::memory_order_acquire); }
+    [[nodiscard]] int vadCalibrationSecondsLeft() const noexcept {
+        return (vadCalFramesLeft_.load(std::memory_order_acquire) + 99) / 100;
+    }
+    [[nodiscard]] int vadCalibrationResult() const noexcept { return vadCalResult_.load(std::memory_order_acquire); }
+    /// Sensitivity for the room and voice levels measured by the calibration (-1 when no speech was heard).
+    [[nodiscard]] static int computeVadCalibration(std::vector<float> noiseLevels, std::vector<float> noiseProbs,
+                                                   const std::vector<float>& speechLevels,
+                                                   const std::vector<float>& speechProbs) noexcept;
     [[nodiscard]] std::uint32_t activeBitrate() const noexcept { return activeBitrate_.load(std::memory_order_acquire); }
 
 private:
@@ -241,9 +272,12 @@ private:
         bool         muteLatched{false};
         bool         latchSawMute{false}; // the mute that latched this key has started (ends the latch for voice)
         bool         voiceDownLast{false};
+        bool         physHeld{false}; // press by hand counted; survives chat/dialogs/F11 until let go
+        bool         swallowed{false}; // went down while typing (soft block): counts after it is let go
+        std::chrono::steady_clock::time_point releaseAt{}; // push-to-talk release delay running until then
     };
     std::vector<KeyBinding> activationKeys_{};
-    std::vector<std::uint8_t> physDownScratch_{}; // per activationKeys_ entry, this evaluation
+    std::vector<std::uint8_t> physDownScratch_{}; // per activationKeys_ entry: bit 0 down, bit 1 counted
 
     void pollActivationKeys(
         const CoreConfig& cfg,
@@ -316,7 +350,21 @@ private:
     bool              txStartedByVoice_{false};
     std::chrono::steady_clock::time_point vadSendHoldUntil_{};
     std::atomic<bool>         vadOpenUi_{false};
+    std::atomic<bool>         vadPausedUi_{false};
     std::atomic<std::uint8_t> vadKeyInUse_{0};
+    static constexpr int kVadCalSilenceFrames = 300; // 10 ms frames: 3 s
+    static constexpr int kVadCalSkipFrames    = 30;  // the click that started it
+    static constexpr int kVadCalSpeechFrames  = 400; // 4 s, time to start talking included
+    std::atomic<int>  vadCalRequest_{0};             // 1 start, 2 cancel (UI -> audio thread)
+    std::atomic<int>  vadCalPhase_{kVadCalIdle};
+    std::atomic<int>  vadCalFramesLeft_{0};
+    std::atomic<int>  vadCalResult_{-1};
+    int               vadCalFrame_{0};               // audio thread only, like the buffers below
+    std::vector<float> vadCalNoiseLevels_{};
+    std::vector<float> vadCalNoiseProbs_{};
+    std::vector<float> vadCalSpeechLevels_{};
+    std::vector<float> vadCalSpeechProbs_{};
+    bool processVadCalibrationFrame(float speechProbability, float levelDb) noexcept;
 
     // Local microphone beep ("Beep when the microphone opens and closes")
     HSTREAM beepBassStream_{0};
