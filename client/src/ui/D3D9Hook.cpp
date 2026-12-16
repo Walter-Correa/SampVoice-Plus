@@ -534,6 +534,9 @@ void D3D9Hook::ensureImGuiInitialized(IDirect3DDevice9* device) {
     ImGui_ImplDX9_Init(device);
     loadTextures(device);
     imguiInitialized_ = true;
+    lastCoopHr_       = S_OK;
+    resetFailCount_   = 0;
+    lastResetFailHr_  = S_OK;
 }
 
 void D3D9Hook::ensureWndProcSubclassed() noexcept {
@@ -608,7 +611,15 @@ HRESULT APIENTRY D3D9Hook::hookedPresent(
             diag::checkWndProcChange(self.gameHwnd_, &D3D9Hook::hookedWndProc);
         }
 
-        if (self.imguiInitialized_ && self.boundDevice_ == device) {
+        // The HUD pauses while the device is lost. Every ImGui object is D3DPOOL_MANAGED
+        // (imgui_impl_dx9_managed.cpp), so nothing has to be released for the game's Reset.
+        bool canDraw = self.imguiInitialized_ && self.boundDevice_ == device;
+        if (canDraw) {
+            const HRESULT coop = device->TestCooperativeLevel();
+            self.noteCooperativeLevel(coop);
+            canDraw = (coop == D3D_OK);
+        }
+        if (canDraw) {
             auto& io = ImGui::GetIO();
             if (self.menuOpenAtomic_.load(std::memory_order_acquire)) {
                 io.ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
@@ -630,20 +641,59 @@ HRESULT APIENTRY D3D9Hook::hookedPresent(
             ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
         }
     }
-    return origPresent_ ? origPresent_(device, srcRect, dstRect, destWindow, dirtyRegion) : D3D_OK;
+    const HRESULT hr = origPresent_ ? origPresent_(device, srcRect, dstRect, destWindow, dirtyRegion) : D3D_OK;
+    if (hr == D3DERR_DEVICELOST && self.imguiInitialized_ && device == self.boundDevice_ && !isProcessShuttingDown()) {
+        self.noteCooperativeLevel(hr);
+    }
+    return hr;
+}
+
+void D3D9Hook::noteCooperativeLevel(HRESULT hr) noexcept {
+    if (hr == lastCoopHr_) {
+        return;
+    }
+    const HRESULT prev = lastCoopHr_;
+    lastCoopHr_ = hr;
+    if (hr == D3D_OK) {
+        SVPLUS_LOG_INF_CAT("render", "D3D9 device usable again (was 0x%08lX)", static_cast<unsigned long>(prev));
+    } else {
+        SVPLUS_LOG_INF_CAT("render", "D3D9 device lost (0x%08lX); HUD paused until the game resets it",
+                           static_cast<unsigned long>(hr));
+    }
 }
 
 HRESULT APIENTRY D3D9Hook::hookedReset(
     IDirect3DDevice9* device,
     D3DPRESENT_PARAMETERS* params) {
     auto& self = instance();
-    const bool isBoundDevice = self.imguiInitialized_ && (device == self.boundDevice_);
-    if (isBoundDevice) {
-        ImGui_ImplDX9_InvalidateDeviceObjects();
+    UINT width = 0;
+    UINT height = 0;
+    BOOL windowed = TRUE;
+    if (params) {
+        width    = params->BackBufferWidth;
+        height   = params->BackBufferHeight;
+        windowed = params->Windowed;
     }
     const HRESULT hr = origReset_ ? origReset_(device, params) : D3D_OK;
-    if (SUCCEEDED(hr) && isBoundDevice) {
-        ImGui_ImplDX9_CreateDeviceObjects();
+    if (!self.imguiInitialized_ || device != self.boundDevice_ || isProcessShuttingDown()) {
+        return hr;
+    }
+    if (SUCCEEDED(hr)) {
+        SVPLUS_LOG_INF_CAT("render", "D3D9 Reset OK (%ux%u %s)%s", width, height,
+                           windowed ? "windowed" : "fullscreen",
+                           self.resetFailCount_ ? " after earlier failures" : "");
+        self.resetFailCount_  = 0;
+        self.lastResetFailHr_ = S_OK;
+    } else {
+        // The game retries Reset in a loop while it cannot get the screen back: log the first failure
+        // of each kind and then one line every 200 attempts.
+        ++self.resetFailCount_;
+        if (hr != self.lastResetFailHr_ || (self.resetFailCount_ % 200u) == 0u) {
+            SVPLUS_LOG_WRN_CAT("render", "D3D9 Reset failed (0x%08lX, %ux%u %s, attempt %u)",
+                               static_cast<unsigned long>(hr), width, height,
+                               windowed ? "windowed" : "fullscreen", self.resetFailCount_);
+        }
+        self.lastResetFailHr_ = hr;
     }
     return hr;
 }
@@ -663,6 +713,9 @@ LRESULT CALLBACK D3D9Hook::hookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
     }
     if (self.onWndProc_ && self.onWndProc_(hwnd, msg, wParam, lParam)) {
         return TRUE;
+    }
+    if (msg == WM_ACTIVATEAPP) {
+        SVPLUS_LOG_INF_CAT("render", wParam ? "Game window back in front" : "Game window left the front");
     }
     return passThrough();
 }

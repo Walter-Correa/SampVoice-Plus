@@ -119,7 +119,7 @@ if(TARGET minhook)
     endif()
 endif()
 
-# 3. Dear ImGui (v1.91.5 core + Win32 + DX9 backends)
+# 3. Dear ImGui (v1.91.5 core + Win32 backend; the DX9 backend is a copy in src/ui with D3DPOOL_MANAGED objects)
 set(IMGUI_DIR "${TP_DIR}/imgui")
 add_library(svplus_imgui STATIC
     "${IMGUI_DIR}/imgui.cpp"
@@ -127,7 +127,7 @@ add_library(svplus_imgui STATIC
     "${IMGUI_DIR}/imgui_tables.cpp"
     "${IMGUI_DIR}/imgui_widgets.cpp"
     "${IMGUI_DIR}/backends/imgui_impl_win32.cpp"
-    "${IMGUI_DIR}/backends/imgui_impl_dx9.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/imgui_impl_dx9_managed.cpp"
 )
 target_include_directories(svplus_imgui SYSTEM PUBLIC
     "${IMGUI_DIR}"

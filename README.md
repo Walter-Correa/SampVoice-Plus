@@ -38,7 +38,7 @@
 
 | Feature | CyberMor 3.x | CyberMor 4.x | AmyrAhmady | SampVoice Plus |
 | :--- | :--- | :--- | :--- | :--- |
-| CyberMor 4.x clients | ❌ v11 only | ✅ v4 only | ❌ v11 only | ❌ v11 and v12 |
+| Clients accepted | ⚠️ v11 (3.x) only | ⚠️ v4 (4.x) only | ⚠️ v11 (3.x) only | ✅ v11 (3.x) + v12 (Plus); 4.x told to install Plus |
 | Legacy v11 clients | ✅ Same protocol | ❌ Incompatible | ✅ Same protocol | ✅ Simultaneous |
 | Server platforms | ⚠️ 0.3.7-R2 only | ⚠️ R2 and voice | ⚠️ open.mp only | ✅ open.mp, R2/R3, DL |
 | PC client versions | ⚠️ R1, R3 only | ⚠️ R1, R3 only | ⚠️ R1, R3 only | ✅ R1–R5, DL, omp |
@@ -268,6 +268,13 @@ cmake --build build-linux --parallel
 
 <details>
 <summary>Show the version history</summary>
+
+### 1.8.1 — 16/12/2026
+- **For Players (`sampvoice.asi`)**:
+  - **Alt+Tab and Minimize No Longer Freeze the Game (PC)**: With fullscreen compatibility settings on `gta_sa.exe` (*Reduced color mode* / `DWM8And16BitMitigation`, *Override high DPI scaling* and similar, which Windows also applies on its own), coming back from Alt+Tab, `Win+D` or a minimize could leave the game windowed, black and stuck until it was closed, while the same game without SampVoice Plus came back normally. Windows restores the screen by itself there, and an object the `F11` menu and HUD kept in video memory made that restore fail; the menu and HUD now keep everything in memory Windows can restore, so the game comes back in fullscreen as usual.
+  - **Screen Restores Explained in the Log (PC)**: The client log now records when the game leaves and comes back to the front, when the Direct3D device is lost and usable again, and each screen reset with its resolution, mode and result code, so a black screen after Alt+Tab can be traced.
+- **For Server Owners & Scripters (`120` Natives & `9` Callbacks, Full `1.0.0`–`1.8.0` `.amx` Compatibility)**:
+  - **No API Changes**: Same natives, callbacks and protocol as `1.8.0`; only the version moves to `1.8.1` (`SV_PLUS_VERSION_NUMBER` `10801`), so the demo filterscript and scripts that compare it can tell players to update the client.
 
 ### 1.8.0 — 30/11/2026
 - **For Server Owners & Scripters (`120` Natives & `9` Callbacks, Full `1.0.0`–`1.7.0` `.amx` Compatibility)**:

@@ -1,6 +1,6 @@
 /*
  * SampVoice Plus
- * Version: 1.8.0
+ * Version: 1.8.1
  * Repository: https://github.com/Walter-Correa/SampVoice-Plus
  * Documentation: docs/api-reference.md
  */
@@ -16,9 +16,9 @@
 
 #define SV_PLUS_VERSION_MAJOR   1
 #define SV_PLUS_VERSION_MINOR   8
-#define SV_PLUS_VERSION_PATCH   0
-#define SV_PLUS_VERSION_NUMBER  10800
-#define SV_PLUS_VERSION_STRING  "1.8.0"
+#define SV_PLUS_VERSION_PATCH   1
+#define SV_PLUS_VERSION_NUMBER  10801
+#define SV_PLUS_VERSION_STRING  "1.8.1"
 
 // -----------------------------------------------------------------------------
 // Constants & Tags

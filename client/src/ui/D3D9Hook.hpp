@@ -89,6 +89,7 @@ private:
 
     void ensureImGuiInitialized(IDirect3DDevice9* device);
     void ensureWndProcSubclassed() noexcept;
+    void noteCooperativeLevel(HRESULT hr) noexcept;
     void releaseTextures() noexcept;
     void loadTextures(IDirect3DDevice9* device);
     void loadFonts();
@@ -107,6 +108,10 @@ private:
     std::atomic<bool> wndProcPassthroughOnly_{false};
     std::uint64_t     lastWndProcCheckMs_{0};
     bool              imguiInitialized_{false};
+    // Game thread only (Present/Reset): last device state and Reset failures, for the log.
+    HRESULT           lastCoopHr_{S_OK};
+    HRESULT           lastResetFailHr_{S_OK};
+    std::uint32_t     resetFailCount_{0};
     IDirect3DDevice9* boundDevice_{nullptr};
     HWND              boundFocusHwnd_{nullptr};
     HWND              gameHwnd_{nullptr};
